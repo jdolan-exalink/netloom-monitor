@@ -1,0 +1,135 @@
+name: monitorloom
+
+x-core-env: &core-env
+  APP_ENV: ${APP_ENV:-development}
+  CORE_ADDR: ":8080"
+  DATABASE_URL: postgres://${POSTGRES_USER:-monitorloom}:${POSTGRES_PASSWORD:-monitorloom-dev-db}@postgres:5432/${POSTGRES_DB:-monitorloom}?sslmode=disable
+  JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-0123456789abcdef0123456789abcdef}
+  CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-}
+  BOOTSTRAP_TENANT_NAME: ${BOOTSTRAP_TENANT_NAME:-}
+  BOOTSTRAP_SITE_NAME: ${BOOTSTRAP_SITE_NAME:-}
+  BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL-admin}
+  BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD-admin123}
+  DEFAULT_SNMP_COMMUNITY: ${DEFAULT_SNMP_COMMUNITY:-public}
+  LINK_POLL_INTERVAL_SECONDS: ${LINK_POLL_INTERVAL_SECONDS:-15}
+  AGENT_ENROLL_TOKEN: ${AGENT_ENROLL_TOKEN:-dev-agent-enroll-token-change-me}
+  ATTACKMAP_WORKER_TOKEN: ${ATTACKMAP_WORKER_TOKEN:-dev-attackmap-worker-token-change-me}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:8080}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-monitorloom}
+      POSTGRES_USER: ${POSTGRES_USER:-monitorloom}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-monitorloom-dev-db}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  core:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    cap_add:
+      - NET_RAW
+    environment: *core-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 20s
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      core:
+        condition: service_healthy
+    ports:
+      - "3000:80"
+
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    restart: unless-stopped
+    cap_add:
+      - NET_RAW
+    environment:
+      AGENT_CORE_URL: http://core:8080
+      AGENT_ENROLL_TOKEN: ${AGENT_ENROLL_TOKEN:-dev-agent-enroll-token-change-me}
+      AGENT_NAME: ${AGENT_NAME:-agent-datacenter}
+      AGENT_INTERVAL: ${AGENT_INTERVAL:-10s}
+      AGENT_HEARTBEAT: ${AGENT_HEARTBEAT:-15s}
+      # Real hardware polling: routeros (REST API) or snmp (multi-vendor SNMP/ICMP).
+      AGENT_DRIVER: ${AGENT_DRIVER:-routeros}
+      DEFAULT_SNMP_COMMUNITY: ${DEFAULT_SNMP_COMMUNITY:-public}
+      MIKROTIK_HOST: ${MIKROTIK_HOST:-}
+      MIKROTIK_USER: ${MIKROTIK_USER:-}
+      MIKROTIK_PASS: ${MIKROTIK_PASS:-}
+      MIKROTIK_SCHEME: ${MIKROTIK_SCHEME:-https}
+      MIKROTIK_PORT: ${MIKROTIK_PORT:-443}
+      MIKROTIK_VERIFY_TLS: ${MIKROTIK_VERIFY_TLS:-false}
+    depends_on:
+      core:
+        condition: service_healthy
+    volumes:
+      - agent-state:/data
+
+  attackmap:
+    build:
+      context: ./workers/attackmap
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["--loop", "--interval", "15"]
+    environment:
+      ATTACKMAP_CORE_URL: http://core:8080
+      ATTACKMAP_WORKER_TOKEN: ${ATTACKMAP_WORKER_TOKEN:-dev-attackmap-worker-token-change-me}
+      ATTACKMAP_TENANT_ID: ${ATTACKMAP_TENANT_ID:-}
+      ATTACKMAP_DEVICE_ID: ${ATTACKMAP_DEVICE_ID:-}
+      # Live mode: polls the real MikroTik (REST on RouterOS 7 or classic API).
+      ATTACKMAP_MIKROTIK_HOST: ${ATTACKMAP_MIKROTIK_HOST:-}
+      ATTACKMAP_MIKROTIK_NAME: ${ATTACKMAP_MIKROTIK_NAME:-mikrotik}
+      ATTACKMAP_MIKROTIK_MODE: ${ATTACKMAP_MIKROTIK_MODE:-rest}
+      ATTACKMAP_MIKROTIK_SCHEME: ${ATTACKMAP_MIKROTIK_SCHEME:-https}
+      ATTACKMAP_MIKROTIK_PORT: ${ATTACKMAP_MIKROTIK_PORT:-443}
+      ATTACKMAP_MIKROTIK_USER: ${ATTACKMAP_MIKROTIK_USER:-}
+      ATTACKMAP_MIKROTIK_PASS: ${ATTACKMAP_MIKROTIK_PASS:-}
+      ATTACKMAP_MIKROTIK_VERIFY_TLS: ${ATTACKMAP_MIKROTIK_VERIFY_TLS:-false}
+      ATTACKMAP_MIKROTIK_LISTS: ${ATTACKMAP_MIKROTIK_LISTS:-port_scanners}
+      ATTACKMAP_MIKROTIK_LOG_PREFIXES: ${ATTACKMAP_MIKROTIK_LOG_PREFIXES:-PORTSCAN:scan}
+      # OPNsense configured from Configuración → Integraciones is picked up
+      # from the core vault automatically; these only tune its collector.
+      ATTACKMAP_OPNSENSE_NAME: ${ATTACKMAP_OPNSENSE_NAME:-opnsense}
+      ATTACKMAP_OPNSENSE_ALIASES: ${ATTACKMAP_OPNSENSE_ALIASES:-}
+      ATTACKMAP_INTERVAL: ${ATTACKMAP_INTERVAL:-15}
+      ATTACKMAP_GEOIP_DIR: /var/lib/attackmap/geoip
+      ATTACKMAP_STATE_PATH: /var/lib/attackmap/state.json
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      core:
+        condition: service_healthy
+    volumes:
+      - attackmap-cursor:/var/lib/attackmap
+
+volumes:
+  pgdata:
+  agent-state:
+  attackmap-cursor:

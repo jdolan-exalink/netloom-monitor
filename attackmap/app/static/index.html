@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AttackMap</title>
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="logo">◎</span>
+    <h1 id="title">AttackMap</h1>
+    <span id="live" class="live" title="Conexión en vivo"><i></i>EN VIVO</span>
+  </div>
+  <div class="filters">
+    <label>Rango
+      <select id="f-hours">
+        <option value="1">1 hora</option>
+        <option value="6">6 horas</option>
+        <option value="24" selected>24 horas</option>
+        <option value="168">7 días</option>
+        <option value="720">30 días</option>
+      </select>
+    </label>
+    <label>Equipo <select id="f-device"><option value="">Todos</option></select></label>
+    <label>Tipo
+      <select id="f-kind">
+        <option value="">Todos</option>
+        <option value="scan">Escaneo detectado</option>
+        <option value="block">IP bloqueada</option>
+        <option value="drop">Paquete descartado</option>
+      </select>
+    </label>
+    <label class="chk"><input type="checkbox" id="f-arcs" checked> Arcos</label>
+  </div>
+  <div id="devices" class="devices"></div>
+</header>
+
+<main>
+  <section class="kpis">
+    <div class="kpi"><span>Eventos</span><b id="k-events">–</b></div>
+    <div class="kpi"><span>IPs únicas</span><b id="k-ips">–</b></div>
+    <div class="kpi"><span>Países</span><b id="k-countries">–</b></div>
+    <div class="kpi"><span>Puertos</span><b id="k-ports">–</b></div>
+    <div class="kpi"><span>Bloqueadas ahora</span><b id="k-blocked">–</b></div>
+  </section>
+
+  <section class="map-wrap">
+    <div id="map"></div>
+    <div class="legend">
+      <span><i class="dot scan"></i>Escaneo</span>
+      <span><i class="dot block"></i>Bloqueo</span>
+      <span><i class="dot drop"></i>Descarte</span>
+    </div>
+    <div id="geo-warn" class="geo-warn hidden">Sin base GeoIP: los eventos no se pueden ubicar en el mapa. Revisá los logs del contenedor.</div>
+  </section>
+
+  <aside class="side">
+    <nav class="tabs">
+      <button data-tab="rank" class="active">Ranking</button>
+      <button data-tab="blocked">Bloqueadas</button>
+      <button data-tab="status">Equipos</button>
+    </nav>
+    <div class="tab active" id="tab-rank">
+      <h3>Países</h3><ol id="r-countries" class="rank"></ol>
+      <h3>IPs más activas</h3><ol id="r-ips" class="rank"></ol>
+      <h3>Puertos atacados</h3><ol id="r-ports" class="rank"></ol>
+      <h3>Redes (ASN)</h3><ol id="r-asns" class="rank"></ol>
+    </div>
+    <div class="tab" id="tab-blocked">
+      <input id="b-filter" class="search" placeholder="Filtrar IP, país, equipo…">
+      <table class="tbl"><thead><tr><th>IP</th><th>País</th><th>Equipo</th><th>Expira</th></tr></thead>
+        <tbody id="b-body"></tbody></table>
+    </div>
+    <div class="tab" id="tab-status"><div id="s-body"></div></div>
+  </aside>
+
+  <section class="timeline"><canvas id="chart"></canvas></section>
+
+  <section class="feed">
+    <h3>Eventos en vivo</h3>
+    <ul id="feed"></ul>
+  </section>
+</main>
+
+<div id="modal" class="modal hidden">
+  <div class="modal-box">
+    <button class="close" id="modal-close">×</button>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<script src="/static/vendor/leaflet.js"></script>
+<script src="/static/vendor/chart.umd.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+.git
+.gitignore
+.env
+node_modules
+web/node_modules
+web/dist
+agent-spool
+agent-state.json
+*.log
+tmp

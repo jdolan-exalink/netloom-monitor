@@ -1,0 +1,59 @@
+title: "AttackMap"
+
+# Dónde se dibuja el destino de los arcos (tu sitio)
+home:
+  name: "Santa Fe"
+  lat: -31.633
+  lon: -60.700
+
+poll_interval: 15        # segundos entre consultas (por defecto para todos los equipos)
+retention_days: 30       # cuánto historial guardar
+
+devices:
+  # ---------------- MikroTik RouterOS 7 (API REST por www-ssl) ----------------
+  - name: mk-borde
+    type: mikrotik
+    mode: rest             # rest = RouterOS 7.x | api = API clásica (RouterOS 6 o 7)
+    host: 192.168.88.1
+    scheme: https          # https (www-ssl) o http (www)
+    port: 443
+    username: attackmap
+    password: ${MK_BORDE_PASS}
+    verify_tls: false      # true, o ruta a un CA .pem si usás certificado propio
+    address_lists: [port_scanners]
+    # prefijo de log -> tipo de evento (scan | drop | block)
+    log_prefixes:
+      PORTSCAN: scan
+
+  # ---------------- MikroTik RouterOS 6 (API clásica 8728/8729) ----------------
+  # - name: mk-sucursal
+  #   type: mikrotik
+  #   mode: api
+  #   host: 10.10.0.1
+  #   port: 8728
+  #   api_ssl: false       # true para 8729
+  #   username: attackmap
+  #   password: ${MK_SUC_PASS}
+  #   address_lists: [port_scanners]
+  #   log_prefixes: { PORTSCAN: scan }
+
+  # ---------------- OPNsense ----------------
+  - name: opn-sede
+    type: opnsense
+    host: 10.0.0.1
+    port: 443
+    api_key: ${OPN_KEY}
+    api_secret: ${OPN_SECRET}
+    verify_tls: false
+    read_firewall_log: true    # lee paquetes bloqueados del log del firewall
+    log_actions: [block]
+    only_inbound: true
+    log_interfaces: []         # vacío = todas; ej: [igb0] para sólo la WAN
+    log_limit: 1000
+    aliases: []                # alias usados como blocklist, ej: [port_scanners]
+
+  # ---------------- Demo (borrar en producción) ----------------
+  # - name: demo
+  #   type: demo
+  #   poll_interval: 3
+  #   events_per_poll: 6

@@ -1,0 +1,33 @@
+# secrets and local state
+.env
+# The Dude database copied in for diagnostics: it can hold device credentials.
+dude.db
+*-shm
+*-wal
+.env.local
+*.pem
+*.key
+agent-state.json
+.attackmap-cursor.json
+
+# local design references / mock archives
+MonitorLoom-Mock*.zip
+*.zip
+
+# build output
+/bin/
+/dist/
+web/dist/
+web/node_modules/
+web/.vite/
+coverage/
+*.test
+__pycache__/
+*.pyc
+*.pyo
+
+# tooling
+.DS_Store
+.idea/
+.vscode/
+*.log

@@ -1,0 +1,10 @@
+# Live collectors for the AttackMap worker.
+# Fixture mode (tests, offline demo) stays stdlib-only.
+#
+# NOTE: librouteros (classic RouterOS API, port 8728/8729) is GPL-2.0-or-later
+# and is deliberately NOT installed by default. The default mode is REST
+# (RouterOS 7). Only if you need mode=api on RouterOS 6, install it explicitly
+# and review the license implications (THIRD_PARTY_NOTICES.md).
+httpx==0.27.*
+maxminddb==2.6.*
+PyYAML==6.0.*

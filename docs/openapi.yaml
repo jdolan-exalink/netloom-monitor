@@ -1,0 +1,1704 @@
+openapi: 3.1.0
+info:
+  title: MonitorLoom Core API
+  version: 0.3.0-phase02
+  description: |
+    Phase 00 + Phase 01 + Phase 02 contract for MonitorLoom. All resources are
+    scoped by the authenticated tenant; IP addresses are never global
+    identifiers. Metric and security payloads include a `simulated` flag and
+    demo sources are labelled.
+
+    Phase 01 adds role-based access control and the tenant audit trail. Roles:
+    `super_admin` and `tenant_admin` may read, write and manage; `noc_operator`
+    and `technician` may read and write; `viewer` and `kiosk` may only read.
+    Unknown roles are denied every permission. Mutating endpoints answer `403`
+    when the role lacks the required permission, and every privileged action or
+    denial is recorded in `GET /audit-log`. Credential secrets are encrypted
+    server-side (AES-256-GCM) and are never returned by any endpoint.
+
+    Phase 02 completes the map editor contract: element attributes (label,
+    geometry and config) can be patched in place with `PATCH
+    /maps/{mapID}/elements/{elementID}`, and a map can be deleted with `DELETE
+    /maps/{mapID}` when no submap or portal still references it. Both are
+    write-scoped and tenant isolated; element patches are validated before any
+    write (label length, extent and portal targets).
+
+    Browser realtime uses `POST /ws/ticket` and a one-time ticket in the
+    WebSocket query string. JWTs are never placed in URLs.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+  - name: inventory
+  - name: topology
+  - name: monitoring
+  - name: security
+  - name: platform
+  - name: administration
+
+paths:
+  /auth/login:
+    post:
+      tags: [auth]
+      security: []
+      summary: Exchange local credentials for a JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+      responses:
+        "200":
+          description: Session created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LoginResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /me:
+    get:
+      tags: [auth]
+      summary: Current user, tenant and sites
+      responses:
+        "200":
+          description: Session context
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MeResponse" }
+
+  /sites:
+    get:
+      tags: [auth]
+      summary: Sites visible to the tenant
+      responses:
+        "200":
+          description: Site list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Site" }
+
+  /dashboard:
+    get:
+      tags: [platform]
+      summary: Operational summary for the tenant
+      responses:
+        "200":
+          description: Dashboard payload
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Dashboard" }
+
+  /ws/ticket:
+    post:
+      tags: [auth]
+      summary: Issue a one-time WebSocket ticket (30 s, single use)
+      responses:
+        "200":
+          description: Ticket
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ticket: { type: string }
+                  expires_at: { type: string, format: date-time }
+
+  /ws:
+    get:
+      tags: [auth]
+      security: []
+      summary: Browser realtime WebSocket
+      description: |
+        Connect with `?ticket=<one-time-ticket>`. The server sends `hello`, then
+        accepts `{"type":"subscribe","map_id":"<uuid>"}` and answers with
+        `map.snapshot`. Events carry a monotonically increasing `seq`.
+      parameters:
+        - in: query
+          name: ticket
+          required: true
+          schema: { type: string }
+      responses:
+        "101": { description: Protocol switch }
+
+  /devices:
+    get:
+      tags: [inventory]
+      summary: List devices
+      parameters:
+        - in: query
+          name: site_id
+          schema: { type: string, format: uuid }
+        - in: query
+          name: status
+          schema: { type: string, enum: [up, down, degraded, unknown, maintenance] }
+        - in: query
+          name: q
+          schema: { type: string }
+        - in: query
+          name: approved
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Device list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Device" }
+    post:
+      tags: [inventory]
+      summary: Create a device in a site
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, site_id]
+              properties:
+                name: { type: string }
+                hostname: { type: string }
+                vendor: { type: string }
+                model: { type: string }
+                os: { type: string }
+                primary_ip: { type: string, format: ipv4 }
+                mac: { type: string }
+                site_id: { type: string, format: uuid }
+                source: { type: string, enum: [manual, discovered, agent] }
+                approved: { type: boolean }
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /devices/{deviceID}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceID"
+    get:
+      tags: [inventory]
+      summary: Get one device
+      responses:
+        "200":
+          description: Device
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Device" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [inventory]
+      summary: Update availability or security status
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, enum: [up, down, degraded, unknown, maintenance] }
+                security_status: { type: string, enum: [clear, watch, incident] }
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Device" }
+
+  /devices/{deviceID}/approve:
+    parameters:
+      - $ref: "#/components/parameters/DeviceID"
+    post:
+      tags: [inventory]
+      summary: Approve a discovered device
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "200":
+          description: Approved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Device" }
+
+  /devices/{deviceID}/interfaces:
+    parameters:
+      - $ref: "#/components/parameters/DeviceID"
+    get:
+      tags: [monitoring]
+      summary: Interfaces with latest derived rates
+      responses:
+        "200":
+          description: Interfaces
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Interface" }
+
+  /devices/{deviceID}/metrics:
+    parameters:
+      - $ref: "#/components/parameters/DeviceID"
+    get:
+      tags: [monitoring]
+      summary: Metric series for charts
+      parameters:
+        - in: query
+          name: interface_id
+          schema: { type: string, format: uuid }
+        - in: query
+          name: minutes
+          schema: { type: integer, minimum: 1, maximum: 1440, default: 30 }
+      responses:
+        "200":
+          description: Series
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  series:
+                    type: array
+                    items: { $ref: "#/components/schemas/MetricSeries" }
+
+  /devices/{deviceID}/security-events:
+    parameters:
+      - $ref: "#/components/parameters/DeviceID"
+    get:
+      tags: [security]
+      summary: Security events filtered by device
+      parameters:
+        - in: query
+          name: kind
+          schema: { type: string, enum: [scan, drop, block, incident] }
+        - in: query
+          name: limit
+          schema: { type: integer, maximum: 500 }
+      responses:
+        "200":
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/SecurityEvent" }
+
+  /devices/{deviceID}/events:
+    parameters:
+      - $ref: "#/components/parameters/DeviceID"
+    get:
+      tags: [platform]
+      summary: Operational events for a device
+      responses:
+        "200":
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Event" }
+
+  /maps:
+    get:
+      tags: [topology]
+      summary: List maps
+      responses:
+        "200":
+          description: Map summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/MapSummary" }
+    post:
+      tags: [topology]
+      summary: Create a map or submap
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                site_id: { type: string, format: uuid }
+                parent_map_id: { type: string, format: uuid }
+                background: { type: object }
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Map" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /maps/{mapID}:
+    parameters:
+      - $ref: "#/components/parameters/MapID"
+    get:
+      tags: [topology]
+      summary: Load a map with elements, links, metrics and child maps
+      responses:
+        "200":
+          description: Map view
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MapView" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [topology]
+      summary: Rename or restyle a map
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                background: { type: object }
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Map" }
+    delete:
+      tags: [topology]
+      summary: Delete a map with its elements and links
+      description: |
+        Blocked with `409 map_in_use` while submaps or portal elements still
+        reference the map, so the topology cannot be orphaned. Inventory
+        (devices, interfaces and physical links) is untouched.
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Submaps or portals still reference this map
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code: { type: string, enum: [map_in_use] }
+                      message: { type: string }
+
+  /maps/{mapID}/layout:
+    parameters:
+      - $ref: "#/components/parameters/MapID"
+    put:
+      tags: [topology]
+      summary: Persist element positions (autosave)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [elements]
+              properties:
+                client_id: { type: string }
+                elements:
+                  type: array
+                  maxItems: 1000
+                  items:
+                    type: object
+                    required: [id, x, y]
+                    properties:
+                      id: { type: string, format: uuid }
+                      x: { type: number }
+                      y: { type: number }
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  map_id: { type: string, format: uuid }
+                  updated_at: { type: string, format: date-time }
+
+  /maps/{mapID}/elements:
+    parameters:
+      - $ref: "#/components/parameters/MapID"
+    post:
+      tags: [topology]
+      summary: Add a device, note, shape, image, group or portal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              properties:
+                kind: { type: string, enum: [device, note, text, shape, image, group, portal] }
+                device_id: { type: string, format: uuid }
+                label: { type: string }
+                x: { type: number }
+                y: { type: number }
+                width: { type: number }
+                height: { type: number }
+                config: { type: object }
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "201":
+          description: Element created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MapElement" }
+
+  /maps/{mapID}/elements/{elementID}:
+    parameters:
+      - $ref: "#/components/parameters/MapID"
+      - in: path
+        name: elementID
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [topology]
+      summary: Edit element label, geometry or config
+      description: |
+        Only the provided fields change. Validation runs before any write:
+        labels are limited to 200 characters, extents to 1–20000, config to
+        64 KiB, and a portal config must carry a `target_map_id` that exists
+        inside the tenant.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                label: { type: string, maxLength: 200 }
+                x: { type: number }
+                y: { type: number }
+                width: { type: number, exclusiveMinimum: 0 }
+                height: { type: number, exclusiveMinimum: 0 }
+                config: { type: object }
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "200":
+          description: Updated element, reloaded with its device and metrics
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MapElement" }
+    delete:
+      tags: [topology]
+      summary: Remove an element from the map (inventory is untouched)
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "204": { description: Removed }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /maps/{mapID}/links:
+    parameters:
+      - $ref: "#/components/parameters/MapID"
+    post:
+      tags: [topology]
+      summary: Create a map link bound to interfaces
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_element_id, target_element_id]
+              properties:
+                source_element_id: { type: string, format: uuid }
+                target_element_id: { type: string, format: uuid }
+                source_interface_id: { type: string, format: uuid }
+                target_interface_id: { type: string, format: uuid }
+                source_handle: { type: string }
+                target_handle: { type: string }
+                label: { type: string }
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "201":
+          description: Link created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MapLink" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /maps/{mapID}/links/{linkID}:
+    parameters:
+      - $ref: "#/components/parameters/MapID"
+      - in: path
+        name: linkID
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [topology]
+      summary: Delete a map link
+      responses:
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "204": { description: Removed }
+
+  /security/events:
+    get:
+      tags: [security]
+      summary: Security events for the tenant
+      parameters:
+        - in: query
+          name: device_id
+          schema: { type: string, format: uuid }
+        - in: query
+          name: kind
+          schema: { type: string, enum: [scan, drop, block, incident] }
+        - in: query
+          name: src_ip
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, maximum: 500 }
+        - in: query
+          name: offset
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/SecurityEvent" }
+
+  /security/summary:
+    get:
+      tags: [security]
+      summary: 24 h security summary
+      responses:
+        "200":
+          description: Summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecuritySummary" }
+
+  /security/ip:
+    get:
+      tags: [security]
+      summary: IP detail scoped to the tenant
+      parameters:
+        - in: query
+          name: ip
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: IP detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IPDetail" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /security/blocks:
+    get:
+      tags: [security]
+      summary: Latest block snapshots
+      parameters:
+        - in: query
+          name: device_id
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Block snapshots
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { type: object }
+
+  /security/ingest:
+    post:
+      tags: [security]
+      security: []
+      summary: Idempotent AttackMap worker ingestion
+      description: |
+        Requires `X-Worker-Token`. Batch and event identifiers make replays
+        safe. A batch carries `events`, a `blocks` membership snapshot, or
+        both: a poll with no new events still refreshes the snapshot.
+      parameters:
+        - in: header
+          name: X-Worker-Token
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, device_id, batch_id]
+              properties:
+                tenant_id: { type: string, format: uuid }
+                device_id: { type: string, format: uuid }
+                batch_id: { type: string }
+                source: { type: string, example: mikrotik }
+                events:
+                  type: array
+                  maxItems: 1000
+                  items: { $ref: "#/components/schemas/IngestEvent" }
+                blocks:
+                  type: array
+                  maxItems: 1000
+                  description: Current address-list/alias membership for this device.
+                  items: { $ref: "#/components/schemas/IngestBlock" }
+      responses:
+        "200":
+          description: Ingest result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  batch_id: { type: string }
+                  accepted: { type: integer }
+                  duplicates: { type: integer }
+                  already_processed: { type: boolean }
+                  blocks: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /events:
+    get:
+      tags: [platform]
+      summary: Operational event log
+      parameters:
+        - in: query
+          name: device_id
+          schema: { type: string, format: uuid }
+        - in: query
+          name: limit
+          schema: { type: integer, maximum: 500 }
+      responses:
+        "200":
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Event" }
+
+  /monitors:
+    get:
+      tags: [monitoring]
+      summary: Configured monitors
+      responses:
+        "200":
+          description: Monitors
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Monitor" }
+
+  /notifications:
+    get:
+      tags: [platform]
+      summary: Notification outbox
+      responses:
+        "200":
+          description: Outbox
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Notification" }
+
+  /agents:
+    get:
+      tags: [platform]
+      summary: Agents for the tenant
+      responses:
+        "200":
+          description: Agents
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Agent" }
+
+  /agents/enroll:
+    post:
+      tags: [platform]
+      security: []
+      summary: Exchange a one-time enrollment token for a rotatable agent secret
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+                name: { type: string }
+                version: { type: string }
+      responses:
+        "200":
+          description: Credentials
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agent_id: { type: string, format: uuid }
+                  secret: { type: string }
+                  name: { type: string }
+                  ws_url: { type: string }
+
+  /agent/ws:
+    get:
+      tags: [platform]
+      security: []
+      summary: Agent WebSocket (Authorization Bearer <rotated secret>)
+      responses:
+        "101": { description: Protocol switch }
+
+  /users:
+    get:
+      tags: [administration]
+      summary: List tenant users (manage role)
+      responses:
+        "200":
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/UserSummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [administration]
+      summary: Create a tenant user (manage role)
+      description: |
+        Only a `super_admin` may create another `super_admin`. A duplicate
+        email answers 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, role]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+                role:
+                  type: string
+                  enum: [super_admin, tenant_admin, noc_operator, technician, viewer, kiosk]
+                display_name: { type: string }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserSummary" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /users/{userID}:
+    parameters:
+      - in: path
+        name: userID
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [administration]
+      summary: Update role, display name, status or password (manage role)
+      description: |
+        The caller cannot change their own role, status or password
+        (`self_modification`, 409). A tenant always keeps at least one enabled
+        administrator (`last_admin`, 409). Assigning `super_admin` requires a
+        `super_admin` caller.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string }
+                display_name: { type: string }
+                disabled: { type: boolean }
+                password: { type: string, format: password }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserSummary" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /credentials:
+    get:
+      tags: [administration]
+      summary: List credential metadata (manage role)
+      description: Ciphertext, nonce and plaintext are never returned.
+      responses:
+        "200":
+          description: Credentials (metadata only)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Credential" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [administration]
+      summary: Store an encrypted credential (manage role)
+      description: |
+        The secret is sealed with AES-256-GCM before it touches the database.
+        The plaintext appears in the request only and is never logged or
+        echoed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, kind, secret]
+              properties:
+                name: { type: string, maxLength: 120 }
+                kind: { type: string, pattern: "^[a-z0-9_]{1,32}$" }
+                site_id: { type: string, format: uuid }
+                secret: { type: string, format: password, maxLength: 8192 }
+      responses:
+        "201":
+          description: Created (metadata)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Credential" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503":
+          description: CREDENTIAL_ENCRYPTION_KEY is not configured
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /credentials/{credentialID}:
+    parameters:
+      - in: path
+        name: credentialID
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [administration]
+      summary: Delete a credential (manage role)
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+                  id: { type: string, format: uuid }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /audit-log:
+    get:
+      tags: [administration]
+      summary: Tenant audit trail (manage role)
+      description: |
+        Privileged actions (`user.*`, `credential.*`, `device.created`,
+        `device.approved`, `auth.login`) and authorization denials
+        (`authz.denied`), newest first. Secrets are never recorded.
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - in: query
+          name: offset
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: Audit entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/AuditEntry" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /setup/status:
+    get:
+      tags: [platform]
+      security: []
+      summary: First-run wizard status (public)
+      responses:
+        "200":
+          description: Aggregate wizard state; no names or identifiers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  initialized: { type: boolean }
+                  mikrotik_configured: { type: boolean }
+                  device_count: { type: integer }
+                  map_count: { type: integer }
+
+  /setup/admin:
+    post:
+      tags: [platform]
+      security: []
+      summary: Create the first tenant, site and administrator (once)
+      description: |
+        Only works while the installation has no users (`409 already_initialized`
+        afterwards). Rate-limited like login. Returns a session so the wizard
+        can continue without a second login.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_name, site_name, email, password]
+              properties:
+                tenant_name: { type: string }
+                site_name: { type: string }
+                email: { type: string, format: email }
+                password: { type: string, format: password, minLength: 8 }
+                display_name: { type: string }
+      responses:
+        "201":
+          description: Session created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LoginResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /setup/mikrotik/check:
+    post:
+      tags: [administration]
+      summary: Read-only monitoring readiness audit of a MikroTik (manage role)
+      description: |
+        Verifies REST reachability, log buffer size, log prefixes on existing
+        `^SCAN:` rules and whether any scan detection exists. Writes nothing.
+        Only `mode=rest` (RouterOS 7) is supported by the wizard.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MikrotikRequest" }
+      responses:
+        "200":
+          description: Audit report
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MikrotikReport" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /setup/mikrotik/apply:
+    post:
+      tags: [administration]
+      summary: Apply the confirmed monitoring prerequisites (manage role)
+      description: |
+        Idempotent writes limited to logging and detection: raise memory-lines,
+        enable `log=yes log-prefix=PORTSCAN` on existing scan rules, and create
+        the PSD detection rule (address-list + log only — **never** a drop or
+        forwarding change). Requires `confirm: true`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/MikrotikRequest"
+                - type: object
+                  required: [confirm]
+                  properties:
+                    confirm: { type: boolean }
+      responses:
+        "200":
+          description: Applied changes (empty when already prepared)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  applied:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        description: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /setup/mikrotik/credential:
+    post:
+      tags: [administration]
+      summary: Store the monitoring configuration sealed in the vault (manage role)
+      description: |
+        The payload (including the password) is sealed with AES-256-GCM and
+        persisted as a `mikrotik_api` credential. No response ever contains it;
+        only `/internal/mikrotik-config` (worker token) and `/agent/config`
+        (agent secret) can retrieve it, scoped to their tenant.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MikrotikRequest" }
+      responses:
+        "201":
+          description: Stored (metadata only)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Credential" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503":
+          description: CREDENTIAL_ENCRYPTION_KEY is not configured
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /setup/dude:
+    post:
+      tags: [administration]
+      summary: Import The Dude's inventory and map over SSH (manage role)
+      description: |
+        Connects with the supplied SSH credentials, locates `dude.db`
+        (explicit path or well-known locations), downloads it to a temporary
+        file and imports devices, map elements and links into the tenant
+        (idempotent by device name). The SSH password is used for this request
+        only: it is never stored, logged or echoed. The temporary database is
+        deleted after the import.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ssh_host, ssh_user, ssh_password]
+              properties:
+                ssh_host: { type: string }
+                ssh_port: { type: integer, default: 22 }
+                ssh_user: { type: string }
+                ssh_password: { type: string, format: password }
+                remote_path: { type: string, description: Optional path to dude.db }
+      responses:
+        "200":
+          description: Import summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  imported:
+                    type: object
+                    properties:
+                      devices: { type: integer }
+                      elements: { type: integer }
+                      links: { type: integer }
+                      map_name: { type: string }
+                  source_path: { type: string }
+                  host_key_fingerprint: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /internal/mikrotik-config:
+    get:
+      tags: [platform]
+      security: []
+      summary: Sealed MikroTik configuration for the AttackMap worker
+      description: Requires `X-Worker-Token`. Scoped by `tenant_id`; answers `404 not_configured` outside the caller's reach. The password appears only in this machine-to-machine response.
+      parameters:
+        - in: header
+          name: X-Worker-Token
+          required: true
+          schema: { type: string }
+        - in: query
+          name: tenant_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Decrypted configuration (internal use only)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MikrotikConfig" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /agent/config:
+    get:
+      tags: [platform]
+      security: []
+      summary: Agent runtime configuration (Bearer <agent secret>)
+      description: The enrolled agent reads the tenant's stored MikroTik configuration here so its RouterOS driver needs no environment secrets. `mikrotik` is null when nothing is stored.
+      parameters:
+        - in: header
+          name: Authorization
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Agent configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mikrotik:
+                    oneOf:
+                      - $ref: "#/components/schemas/MikrotikConfig"
+                      - type: "null"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    DeviceID:
+      in: path
+      name: deviceID
+      required: true
+      schema: { type: string, format: uuid }
+    MapID:
+      in: path
+      name: mapID
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Not found in this tenant
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: Uniqueness conflict
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: The authenticated role lacks the required permission
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RateLimited:
+      description: Too many attempts
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+    LoginResponse:
+      type: object
+      properties:
+        token: { type: string }
+        expires_at: { type: string, format: date-time }
+        user: { $ref: "#/components/schemas/User" }
+        tenant: { $ref: "#/components/schemas/Tenant" }
+        sites:
+          type: array
+          items: { $ref: "#/components/schemas/Site" }
+    MeResponse:
+      type: object
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        tenant: { $ref: "#/components/schemas/Tenant" }
+        sites:
+          type: array
+          items: { $ref: "#/components/schemas/Site" }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        email: { type: string }
+        role: { type: string }
+        display_name: { type: string }
+    UserSummary:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        email: { type: string }
+        role:
+          type: string
+          enum: [super_admin, tenant_admin, noc_operator, technician, viewer, kiosk]
+        display_name: { type: string }
+        disabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+    Credential:
+      type: object
+      description: Metadata only; no secret material is ever serialized.
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        site_id: { type: string, format: uuid, nullable: true }
+        name: { type: string }
+        kind: { type: string }
+        key_version: { type: integer }
+        created_at: { type: string, format: date-time }
+    AuditEntry:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        actor_user_id: { type: string, format: uuid, nullable: true }
+        actor_role: { type: string }
+        action: { type: string }
+        target_type: { type: string }
+        target_id: { type: string }
+        detail:
+          type: object
+          additionalProperties: true
+        ip: { type: string }
+        occurred_at: { type: string, format: date-time }
+    MikrotikRequest:
+      type: object
+      required: [host, username, password]
+      properties:
+        host: { type: string }
+        port: { type: integer, default: 443 }
+        scheme: { type: string, enum: [https, http], default: https }
+        mode: { type: string, enum: [rest], default: rest }
+        verify_tls: { type: boolean, default: false }
+        username: { type: string }
+        password: { type: string, format: password }
+    MikrotikConfig:
+      type: object
+      description: Decrypted monitoring configuration; disclosed only to the worker and agent tokens.
+      properties:
+        host: { type: string }
+        port: { type: integer }
+        scheme: { type: string }
+        mode: { type: string }
+        verify_tls: { type: boolean }
+        username: { type: string }
+        password: { type: string, format: password }
+    MikrotikReport:
+      type: object
+      properties:
+        reachable: { type: boolean }
+        version: { type: string }
+        checks:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, enum: [service, log_buffer, scan_rules, detection] }
+              label: { type: string }
+              ok: { type: boolean }
+              detail: { type: string }
+              fixable: { type: boolean }
+        proposed_changes:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              description: { type: string }
+        error: { type: string }
+    Tenant:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+    Site:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        name: { type: string }
+    Device:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        site_id: { type: string, format: uuid }
+        name: { type: string }
+        hostname: { type: string }
+        vendor: { type: string }
+        model: { type: string }
+        os: { type: string }
+        primary_ip: { type: string }
+        mac: { type: string }
+        status: { type: string, enum: [up, down, degraded, unknown, maintenance] }
+        security_status: { type: string, enum: [clear, watch, incident] }
+        source: { type: string }
+        approved: { type: boolean }
+        last_seen_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    Interface:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid }
+        name: { type: string }
+        if_index: { type: integer }
+        mac: { type: string }
+        speed_bps: { type: integer }
+        status: { type: string }
+        rx_bps: { type: number }
+        tx_bps: { type: number }
+        utilization: { type: number }
+    MetricSeries:
+      type: object
+      properties:
+        device_id: { type: string, format: uuid }
+        interface_id: { type: string, format: uuid, nullable: true }
+        metric: { type: string }
+        unit: { type: string }
+        source: { type: string }
+        points:
+          type: array
+          items:
+            type: object
+            properties:
+              t: { type: string, format: date-time }
+              v: { type: number }
+    Map:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        site_id: { type: string, format: uuid, nullable: true }
+        name: { type: string }
+        parent_map_id: { type: string, format: uuid, nullable: true }
+        background: { type: object }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    MapSummary:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        parent_map_id: { type: string, format: uuid, nullable: true }
+        site_id: { type: string, format: uuid, nullable: true }
+        element_count: { type: integer }
+        device_count: { type: integer }
+        link_count: { type: integer }
+        updated_at: { type: string, format: date-time }
+    MapElement:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        map_id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid, nullable: true }
+        kind: { type: string }
+        label: { type: string }
+        x: { type: number }
+        y: { type: number }
+        width: { type: number }
+        height: { type: number }
+        config: { type: object }
+        device: { $ref: "#/components/schemas/Device" }
+        metrics:
+          type: object
+          additionalProperties: { type: number }
+        security:
+          type: object
+          properties:
+            last_24h: { type: integer }
+            incidents: { type: integer }
+    MapLink:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        map_id: { type: string, format: uuid }
+        source_element_id: { type: string, format: uuid }
+        target_element_id: { type: string, format: uuid }
+        physical_link_id: { type: string, format: uuid, nullable: true }
+        source_interface_id: { type: string, format: uuid, nullable: true }
+        target_interface_id: { type: string, format: uuid, nullable: true }
+        source_handle: { type: string }
+        target_handle: { type: string }
+        label: { type: string }
+        metrics:
+          type: object
+          properties:
+            rx_bps: { type: number }
+            tx_bps: { type: number }
+            utilization: { type: number }
+            capacity_bps: { type: integer }
+            status: { type: string }
+            source: { type: string }
+    MapView:
+      type: object
+      properties:
+        map: { $ref: "#/components/schemas/Map" }
+        elements:
+          type: array
+          items: { $ref: "#/components/schemas/MapElement" }
+        links:
+          type: array
+          items: { $ref: "#/components/schemas/MapLink" }
+        child_maps:
+          type: array
+          items: { $ref: "#/components/schemas/MapSummary" }
+        parent_map: { $ref: "#/components/schemas/MapSummary" }
+    SecurityEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid }
+        device_name: { type: string }
+        source_event_id: { type: string }
+        kind: { type: string, enum: [scan, drop, block, incident] }
+        severity: { type: string, enum: [info, low, medium, high, critical] }
+        src_ip: { type: string }
+        dst_ip: { type: string }
+        src_port: { type: integer, nullable: true }
+        dst_port: { type: integer, nullable: true }
+        country: { type: string }
+        asn: { type: string }
+        action: { type: string }
+        source: { type: string }
+        occurred_at: { type: string, format: date-time }
+        payload: { type: object }
+        simulated: { type: boolean }
+    IngestEvent:
+      type: object
+      required: [source_event_id, kind]
+      properties:
+        source_event_id: { type: string }
+        kind: { type: string, enum: [scan, drop, block, incident] }
+        severity: { type: string, enum: [info, low, medium, high, critical] }
+        src_ip: { type: string }
+        dst_ip: { type: string }
+        src_port: { type: integer, nullable: true }
+        dst_port: { type: integer, nullable: true }
+        country: { type: string }
+        asn: { type: string }
+        action: { type: string }
+        occurred_at: { type: string, format: date-time }
+        payload: { type: object }
+    IngestBlock:
+      type: object
+      required: [alias, ip]
+      properties:
+        alias: { type: string, maxLength: 128, description: Address-list or alias name }
+        ip: { type: string }
+        active:
+          type: boolean
+          description: Membership at poll time; false marks the IP as removed.
+    SecuritySummary:
+      type: object
+      properties:
+        total_24h: { type: integer }
+        by_kind:
+          type: object
+          additionalProperties: { type: integer }
+        by_severity:
+          type: object
+          additionalProperties: { type: integer }
+        top_sources:
+          type: array
+          items:
+            type: object
+            properties:
+              ip: { type: string }
+              country: { type: string }
+              count: { type: integer }
+        open_incidents: { type: integer }
+        devices_by_status:
+          type: object
+          additionalProperties: { type: integer }
+        devices_total: { type: integer }
+        pending_approval: { type: integer }
+        recent:
+          type: array
+          items: { $ref: "#/components/schemas/SecurityEvent" }
+    IPDetail:
+      type: object
+      properties:
+        ip: { type: string }
+        country: { type: string }
+        asn: { type: string }
+        first_seen: { type: string, format: date-time, nullable: true }
+        last_seen: { type: string, format: date-time, nullable: true }
+        count: { type: integer }
+        by_kind:
+          type: object
+          additionalProperties: { type: integer }
+        ports:
+          type: array
+          items: { type: integer }
+        devices:
+          type: array
+          items: { type: string }
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/SecurityEvent" }
+        blocked: { type: boolean }
+        block_aliases:
+          type: array
+          items: { type: string }
+    Event:
+      type: object
+      properties:
+        id: { type: integer }
+        tenant_id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid, nullable: true }
+        device_name: { type: string }
+        kind: { type: string }
+        severity: { type: string }
+        message: { type: string }
+        source: { type: string }
+        occurred_at: { type: string, format: date-time }
+        payload: { type: object }
+    Monitor:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid, nullable: true }
+        name: { type: string }
+        kind: { type: string }
+        target: { type: string }
+        interval_seconds: { type: integer }
+        timeout_ms: { type: integer }
+        enabled: { type: boolean }
+        config: { type: object }
+    Notification:
+      type: object
+      properties:
+        id: { type: integer }
+        channel: { type: string }
+        status: { type: string }
+        attempts: { type: integer }
+        payload: { type: object }
+        created_at: { type: string, format: date-time }
+        sent_at: { type: string, format: date-time, nullable: true }
+    Agent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        site_id: { type: string, format: uuid }
+        name: { type: string }
+        status: { type: string, enum: [pending, online, offline] }
+        version: { type: string }
+        last_seen_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    Dashboard:
+      type: object
+      properties:
+        devices_total: { type: integer }
+        devices_by_status:
+          type: object
+          additionalProperties: { type: integer }
+        pending_approval: { type: integer }
+        maps: { type: integer }
+        monitors: { type: integer }
+        agents_online: { type: integer }
+        agents_total: { type: integer }
+        security: { $ref: "#/components/schemas/SecuritySummary" }
+        recent_events:
+          type: array
+          items: { $ref: "#/components/schemas/Event" }
