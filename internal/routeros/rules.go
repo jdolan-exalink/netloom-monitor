@@ -47,13 +47,25 @@ const (
 
 var scanCommentRe = regexp.MustCompile(`(?i)^SCAN:`)
 
+func isTruthy(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		s := strings.ToLower(strings.TrimSpace(x))
+		return s == "true" || s == "yes" || s == "1"
+	default:
+		return false
+	}
+}
+
 func isScanRule(rule map[string]any) bool {
 	comment, _ := rule["comment"].(string)
 	return scanCommentRe.MatchString(strings.TrimSpace(comment))
 }
 
 func ruleLogged(rule map[string]any) bool {
-	if log, _ := rule["log"].(string); log != "yes" {
+	if !isTruthy(rule["log"]) {
 		return false
 	}
 	prefix, _ := rule["log-prefix"].(string)
@@ -62,21 +74,33 @@ func ruleLogged(rule map[string]any) bool {
 
 func psdRuleExists(raw []map[string]any) bool {
 	for _, rule := range raw {
+		if isTruthy(rule["disabled"]) {
+			continue
+		}
 		comment, _ := rule["comment"].(string)
 		if strings.TrimSpace(comment) == DetectionComment {
 			return true
 		}
 		psd, _ := rule["psd"].(string)
-		if psd != "" && psd != "none" && disabled(rule) != "yes" {
+		if psd != "" && psd != "none" {
 			return true
 		}
 	}
 	return false
 }
 
-func disabled(rule map[string]any) string {
-	value, _ := rule["disabled"].(string)
-	return value
+func psdRuleLogged(raw []map[string]any) bool {
+	for _, rule := range raw {
+		if isTruthy(rule["disabled"]) {
+			continue
+		}
+		comment, _ := rule["comment"].(string)
+		psd, _ := rule["psd"].(string)
+		if (strings.TrimSpace(comment) == DetectionComment || (psd != "" && psd != "none")) && ruleLogged(rule) {
+			return true
+		}
+	}
+	return false
 }
 
 // Audit performs read-only checks: is REST reachable, is the log buffer big
@@ -96,8 +120,7 @@ func Audit(ctx context.Context, c *Client) *Report {
 	report.Reachable = true
 	report.Version, _ = resource["version"].(string)
 
-	// 1) REST service (informational: we are talking to it, but the worker
-	//    needs it enabled and ideally restricted to this server).
+	// 1) REST service (informational: prefer www-ssl, then www, then api-ssl/api).
 	serviceOK := true
 	serviceDetail := "servicio habilitado"
 	services, err := c.Get(ctx, "/ip/service")
@@ -105,18 +128,21 @@ func Audit(ctx context.Context, c *Client) *Report {
 		serviceOK = false
 		serviceDetail = "no se pudo leer /ip/service"
 	} else {
-		found := false
+		byName := map[string]map[string]any{}
 		for _, svc := range services {
-			name, _ := svc["name"].(string)
-			if name != "www-ssl" && name != "www" && name != "api" && name != "api-ssl" {
+			if name, _ := svc["name"].(string); name != "" {
+				byName[name] = svc
+			}
+		}
+		found := false
+		for _, want := range []string{"www-ssl", "www", "api-ssl", "api"} {
+			svc, ok := byName[want]
+			if !ok || isTruthy(svc["disabled"]) {
 				continue
 			}
 			found = true
-			if disabled(svc) == "yes" {
-				continue
-			}
 			address, _ := svc["address"].(string)
-			serviceDetail = fmt.Sprintf("%s habilitado", name)
+			serviceDetail = fmt.Sprintf("%s habilitado", want)
 			if address != "" {
 				serviceDetail += fmt.Sprintf(" (restringido a %s)", address)
 			}
@@ -162,12 +188,19 @@ func Audit(ctx context.Context, c *Client) *Report {
 		Detail: bufferDetail, Fixable: !bufferOK && memoryID != "",
 	})
 
-	// 3) Operator scan rules: existing detection rules must log with the
-	//    PORTSCAN prefix so the worker can read them.
+	// 3 & 4) Operator scan rules + PSD detection (filter or legacy raw).
 	filters, err := c.Get(ctx, "/ip/firewall/filter")
 	if err != nil {
 		filters = nil
 	}
+	rawRules, err := c.Get(ctx, "/ip/firewall/raw")
+	if err != nil {
+		rawRules = nil
+	}
+	psdInFilter := psdRuleExists(filters)
+	psdInRaw := psdRuleExists(rawRules)
+	psdLogged := psdRuleLogged(filters) || psdRuleLogged(rawRules)
+
 	scanTotal, scanLogged := 0, 0
 	for _, rule := range filters {
 		if !isScanRule(rule) {
@@ -178,24 +211,20 @@ func Audit(ctx context.Context, c *Client) *Report {
 			scanLogged++
 		}
 	}
-	scanOK := scanTotal > 0 && scanLogged == scanTotal
+	scanOK := (scanTotal > 0 && scanLogged == scanTotal) || (scanTotal == 0 && psdLogged)
 	scanDetail := fmt.Sprintf("%d reglas con comment ^SCAN:, %d con log %s", scanTotal, scanLogged, LogPrefix)
 	if scanTotal == 0 {
-		scanDetail = "sin reglas con comment ^SCAN: (se creará detección PSD)"
+		if psdLogged {
+			scanDetail = fmt.Sprintf("regla PSD activa con log %s", LogPrefix)
+		} else {
+			scanDetail = "sin reglas con comment ^SCAN: (se creará detección PSD)"
+		}
 	}
 	report.Checks = append(report.Checks, Check{
 		ID: CheckScanRules, Label: "Reglas de detección con log", OK: scanOK,
 		Detail: scanDetail, Fixable: scanTotal > 0 && scanLogged < scanTotal,
 	})
 
-	// 4) Detection exists at all: either the operator's SCAN rules or a PSD
-	//    rule (in /ip/firewall/filter or legacy /ip/firewall/raw) feeding the address-list.
-	rawRules, err := c.Get(ctx, "/ip/firewall/raw")
-	if err != nil {
-		rawRules = nil
-	}
-	psdInFilter := psdRuleExists(filters)
-	psdInRaw := psdRuleExists(rawRules)
 	detectionOK := scanTotal > 0 || psdInFilter || psdInRaw
 	detectionDetail := "detección presente"
 	switch {

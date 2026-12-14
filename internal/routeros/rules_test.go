@@ -241,3 +241,51 @@ func TestAuditUnreachableAndAuthFailures(t *testing.T) {
 		t.Fatalf("manual instructions expected, got %q", report.Error)
 	}
 }
+
+func TestAuditRouterOS7TrueFalseBooleans(t *testing.T) {
+	// Real RouterOS 7.20+ REST API returns "true"/"false" strings (not "yes"/"no")
+	// and lists "api" before "www-ssl" in /ip/service.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/rest")
+		w.Header().Set("Content-Type", "application/json")
+		switch path {
+		case "/system/resource":
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "7.24.4 (stable)"})
+		case "/ip/service":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"name": "api", "disabled": "true", ".id": "*1"},
+				{"name": "www-ssl", "disabled": "false", "address": "10.0.0.5/32", ".id": "*2"},
+			})
+		case "/system/logging/action":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"name": "memory", "memory-lines": "5000", ".id": "*A"},
+			})
+		case "/ip/firewall/filter":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{".id": "*10", "comment": "SCAN: honeypot", "log": "true", "log-prefix": "PORTSCAN", "disabled": "false"},
+			})
+		case "/ip/firewall/raw":
+			_ = json.NewEncoder(w).Encode([]map[string]any{})
+		}
+	}))
+	defer srv.Close()
+	parsed, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(parsed.Port())
+	client := New(parsed.Hostname(), port, parsed.Scheme, "u", "p", false)
+
+	report := Audit(context.Background(), client)
+	if !report.Reachable || report.Version != "7.24.4 (stable)" {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	for _, ch := range report.Checks {
+		if !ch.OK {
+			t.Errorf("check %s should be OK with RouterOS 7 true/false strings: %+v", ch.ID, ch)
+		}
+		if ch.ID == CheckService && !strings.Contains(ch.Detail, "www-ssl") {
+			t.Errorf("service check should prefer enabled www-ssl over disabled api, got %q", ch.Detail)
+		}
+	}
+	if len(report.ProposedChanges) != 0 {
+		t.Errorf("expected 0 proposed changes, got %+v", report.ProposedChanges)
+	}
+}

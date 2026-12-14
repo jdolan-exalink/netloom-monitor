@@ -2,6 +2,14 @@
 
 All notable changes to **NetLoom Monitor** will be documented in this file.
 
+## [0.2.2] - 2026-12-14
+
+### Fixed
+- **RouterOS 7.20+ / 7.24+ REST boolean parsing (`internal/routeros/rules.go`)**:
+  - RouterOS 7 REST API returns `"true"`/`"false"` strings instead of `"yes"`/`"no"` for `log` and `disabled` fields. `ruleLogged()`, `psdRuleExists()`, and `/ip/service` now accept `"true"`, `"yes"`, `"1"`, and JSON booleans — fixing false `"0 con log PORTSCAN"` warnings on RouterOS 7.24.4+ even when logging is already enabled.
+  - Service audit now prioritizes `www-ssl` → `www` → `api-ssl` → `api` and ignores disabled services (`disabled="true"`), instead of reporting `"api habilitado"` first.
+  - When a PSD detection rule with `log=true log-prefix=PORTSCAN` is active and there are no custom `^SCAN:` rules, the scan-rules check now cleanly reports `OK`.
+
 ## [0.2.1] - 2026-12-14
 
 ### Added

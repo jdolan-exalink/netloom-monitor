@@ -232,7 +232,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <strong>
               Net<span>loom</span>
             </strong>
-            <small>Monitor · v0.2.1</small>
+            <small>Monitor · v0.2.2</small>
           </div>
           <button
             type="button"
