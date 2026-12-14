@@ -471,6 +471,8 @@ func formatDudeImportPayload(imported *dudeimport.Result) map[string]any {
 		"devices_reused":     imported.DevicesReused,
 		"networks":           imported.NetworksCreated + imported.NetworksReused,
 		"networks_created":   imported.NetworksCreated,
+		"portals":            imported.PortalsCreated + imported.PortalsReused,
+		"portals_created":    imported.PortalsCreated,
 		"elements":           imported.ElementsCreated + imported.ElementsReused,
 		"links":              imported.LinksCreated + imported.LinksReused,
 		"links_created":      imported.LinksCreated,
@@ -516,7 +518,7 @@ func (a *API) setupDude(w http.ResponseWriter, r *http.Request) {
 		req.SSHPort = 22
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
 	defer cancel()
 
 	fetched, err := dudefetch.Fetch(ctx, dudefetch.Options{
@@ -583,7 +585,7 @@ func (a *API) setupDudeUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := r.ParseMultipartForm(16 << 20); err != nil {
-		writeError(w, http.StatusBadRequest, "validation_error", "invalid multipart upload (max 64 MiB)")
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid multipart upload (max 128 MiB)")
 		return
 	}
 	file, header, err := r.FormFile("file")
@@ -615,7 +617,7 @@ func (a *API) setupDudeUpload(w http.ResponseWriter, r *http.Request) {
 	preserveMaps := r.FormValue("preserve_map_names") != "false"
 	mapName := strings.TrimSpace(r.FormValue("map_name"))
 
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
 	defer cancel()
 
 	imported, err := dudeimport.Import(ctx, a.store, dudeimport.Options{

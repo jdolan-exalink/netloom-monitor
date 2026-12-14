@@ -1068,10 +1068,10 @@ func (s *Store) CreateLink(ctx context.Context, tenantID, mapID string, in Creat
 		return nil, err
 	}
 	connectable := func(kind, dev string) bool {
-		return (kind == "device" && dev != "") || kind == "network"
+		return (kind == "device" && dev != "") || kind == "network" || kind == "portal"
 	}
 	if !connectable(srcKind, srcDevice) || !connectable(dstKind, dstDevice) {
-		return nil, fmt.Errorf("links must connect device or network elements")
+		return nil, fmt.Errorf("links must connect device, network, or portal elements")
 	}
 	if srcDevice != "" && srcDevice == dstDevice {
 		return nil, fmt.Errorf("a device cannot link to itself")

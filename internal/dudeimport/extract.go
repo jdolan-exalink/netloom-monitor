@@ -57,10 +57,20 @@ type Network struct {
 	Y       float64
 }
 
-// Link is a connection between two elements (device or network), identified by
-// name. PortA and PortB are optional port names; LocalIface is the interface on
-// side A reconstructed from the Dude tx monitor; MediaType/SpeedBps/LineStyle
-// come from the Dude link type object (0x55F6 -> 0x59D8..0x59DB).
+// Portal is a Dude submap element placed on a map canvas that navigates into
+// TargetMap (another Dude canvas).
+type Portal struct {
+	MapName   string
+	TargetMap string
+	X         float64
+	Y         float64
+}
+
+// Link is a connection between two elements (device, network, or portal),
+// identified by name. PortA and PortB are optional port names; LocalIface is
+// the interface on side A reconstructed from the Dude tx monitor;
+// MediaType/SpeedBps/LineStyle come from the Dude link type object
+// (0x55F6 -> 0x59D8..0x59DB).
 type Link struct {
 	A               string
 	B               string
@@ -75,6 +85,8 @@ type Link struct {
 	Thickness       int
 	SourceIsNetwork bool
 	TargetIsNetwork bool
+	SourceIsPortal  bool
+	TargetIsPortal  bool
 }
 
 // ServiceMonitor is a probe/service attached to a device in The Dude (e.g.
@@ -112,6 +124,7 @@ type Inventory struct {
 	Format     string
 	Devices    []Device
 	Networks   []Network
+	Portals    []Portal
 	Links      []Link
 	Maps       []Map
 	Interfaces []Iface
@@ -1091,21 +1104,82 @@ func finalizeInventory(inv *Inventory) {
 		netNames[n.Name] = true
 	}
 
+	seenMap := make(map[string]bool, len(inv.Maps))
+	maps := make([]Map, 0, len(inv.Maps))
+	for _, m := range inv.Maps {
+		m.Name = strings.TrimSpace(m.Name)
+		m.ParentName = strings.TrimSpace(m.ParentName)
+		if m.ParentName == m.Name {
+			m.ParentName = ""
+		}
+		if m.Name == "" || seenMap[m.Name] {
+			continue
+		}
+		seenMap[m.Name] = true
+		maps = append(maps, m)
+	}
+	// Count children per map so root overview maps sort first (opening the root
+	// map immediately after import instead of an arbitrary alphabetical child).
+	childCount := make(map[string]int, len(maps))
+	for _, m := range maps {
+		if m.ParentName != "" && seenMap[m.ParentName] {
+			childCount[m.ParentName]++
+		}
+	}
+	sort.Slice(maps, func(i, j int) bool {
+		iRoot := maps[i].ParentName == ""
+		jRoot := maps[j].ParentName == ""
+		if iRoot != jRoot {
+			return iRoot
+		}
+		if childCount[maps[i].Name] != childCount[maps[j].Name] {
+			return childCount[maps[i].Name] > childCount[maps[j].Name]
+		}
+		return maps[i].Name < maps[j].Name
+	})
+
+	seenPortal := make(map[string]bool, len(inv.Portals))
+	portals := make([]Portal, 0, len(inv.Portals))
+	portalTargets := make(map[string]bool, len(inv.Portals))
+	for _, p := range inv.Portals {
+		p.MapName = strings.TrimSpace(p.MapName)
+		p.TargetMap = strings.TrimSpace(p.TargetMap)
+		if p.MapName == "" || p.TargetMap == "" || p.MapName == p.TargetMap {
+			continue
+		}
+		if !seenMap[p.MapName] || !seenMap[p.TargetMap] {
+			continue
+		}
+		key := p.MapName + "\x00" + p.TargetMap
+		if seenPortal[key] {
+			continue
+		}
+		seenPortal[key] = true
+		portalTargets[p.TargetMap] = true
+		portals = append(portals, p)
+	}
+	sort.Slice(portals, func(i, j int) bool {
+		if portals[i].MapName != portals[j].MapName {
+			return portals[i].MapName < portals[j].MapName
+		}
+		return portals[i].TargetMap < portals[j].TargetMap
+	})
+
 	seenLink := make(map[string]bool, len(inv.Links))
 	links := make([]Link, 0, len(inv.Links))
 	for _, l := range inv.Links {
 		l.A, l.B = strings.TrimSpace(l.A), strings.TrimSpace(l.B)
 		l.PortA, l.PortB = strings.TrimSpace(l.PortA), strings.TrimSpace(l.PortB)
-		if l.A == "" || l.B == "" || (l.A == l.B && l.SourceIsNetwork == l.TargetIsNetwork) {
+		if l.A == "" || l.B == "" || (l.A == l.B && l.SourceIsNetwork == l.TargetIsNetwork && l.SourceIsPortal == l.TargetIsPortal) {
 			inv.dropLink("link with an empty or repeated endpoint")
 			continue
 		}
-		okA := seenDev[l.A] || (l.SourceIsNetwork && netNames[l.A])
+		okA := (l.SourceIsPortal && portalTargets[l.A]) || (l.SourceIsNetwork && netNames[l.A]) || (!l.SourceIsPortal && !l.SourceIsNetwork && seenDev[l.A])
 		if !okA {
 			inv.dropLink(fmt.Sprintf("endpoint %q is not an extracted device", l.A))
-			continue // endpoint is not an extracted device or network
+			continue // endpoint is not an extracted device, network, or portal
 		}
-		okB := seenDev[l.B] || (l.TargetIsNetwork && netNames[l.B])
+		okB := (l.TargetIsPortal && portalTargets[l.B]) || (l.TargetIsNetwork && netNames[l.B]) || (!l.TargetIsPortal && !l.TargetIsNetwork && seenDev[l.B])
 		if !okB {
 			inv.dropLink(fmt.Sprintf("endpoint %q is not an extracted device", l.B))
 			continue
@@ -1114,9 +1188,13 @@ func finalizeInventory(inv *Inventory) {
 		eb := l.B + "\x00" + l.PortB
 		if l.SourceIsNetwork {
 			ea = "net:" + ea
+		} else if l.SourceIsPortal {
+			ea = "portal:" + ea
 		}
 		if l.TargetIsNetwork {
 			eb = "net:" + eb
+		} else if l.TargetIsPortal {
+			eb = "portal:" + eb
 		}
 		if ea > eb {
 			ea, eb = eb, ea
@@ -1167,20 +1245,9 @@ func finalizeInventory(inv *Inventory) {
 		return monitors[i].Name < monitors[j].Name
 	})
 
-	seenMap := make(map[string]bool, len(inv.Maps))
-	maps := make([]Map, 0, len(inv.Maps))
-	for _, m := range inv.Maps {
-		m.Name = strings.TrimSpace(m.Name)
-		if m.Name == "" || seenMap[m.Name] {
-			continue
-		}
-		seenMap[m.Name] = true
-		maps = append(maps, m)
-	}
-	sort.Slice(maps, func(i, j int) bool { return maps[i].Name < maps[j].Name })
-
 	inv.Devices = devices
 	inv.Networks = networks
+	inv.Portals = portals
 	inv.Links = links
 	inv.Monitors = monitors
 	inv.Maps = maps

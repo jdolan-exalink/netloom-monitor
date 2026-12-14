@@ -1395,7 +1395,9 @@ ul { margin: 0; padding: 0; }
   display: flex;
   align-items: center;
   gap: 7px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
   max-width: calc(100% - 32px);
   padding: 6px 8px;
   border-radius: var(--radius-sm);
@@ -1403,11 +1405,13 @@ ul { margin: 0; padding: 0; }
   border: 1px solid var(--border);
   backdrop-filter: blur(8px);
 }
-.submap-label { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-faint); padding: 0 3px; }
+.submap-label { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-faint); padding: 0 3px; flex-shrink: 0; white-space: nowrap; }
 .submap-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 4px 8px;
   border-radius: 6px;
   background: var(--bg-panel-soft);

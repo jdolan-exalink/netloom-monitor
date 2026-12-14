@@ -861,15 +861,22 @@ export function SetupPage() {
               <strong>{t('Vista previa (sin cambios aplicados todavía)')}</strong>
             </div>
             <p>
-              {t('{devices} equipos · {networks} redes/nubes · {links} enlaces · {monitors} monitores de servicio', {
+              {t('{devices} equipos · {networks} redes/nubes · {portals} portales · {links} enlaces · {monitors} monitores de servicio', {
                 devices: dudePreview.imported.devices,
                 networks: dudePreview.imported.networks ?? 0,
+                portals: dudePreview.imported.portals ?? 0,
                 links: dudePreview.imported.links,
                 monitors: dudePreview.imported.monitors ?? 0,
               })}
             </p>
             {dudePreview.imported.map_names && dudePreview.imported.map_names.length > 0 ? (
-              <p className="hint">{t('Mapas')}: {dudePreview.imported.map_names.join(', ')}</p>
+              <p className="hint">
+                {t('Mapas ({n})', { n: dudePreview.imported.map_names.length })}:{' '}
+                {dudePreview.imported.map_names.slice(0, 8).join(', ')}
+                {dudePreview.imported.map_names.length > 8
+                  ? ` … (+${dudePreview.imported.map_names.length - 8} más)`
+                  : ''}
+              </p>
             ) : null}
             {dudePreview.imported.warnings && dudePreview.imported.warnings.length > 0 ? (
               <ul className="bullet-list">
@@ -886,13 +893,23 @@ export function SetupPage() {
               <strong>{t('Inventario importado')}</strong>
             </div>
             <p>
-              {t('{devices} equipos · {networks} redes/nubes · {links} enlaces · {monitors} monitores → mapa "{map_name}"', {
-                devices: dudeResult.imported.devices,
-                networks: dudeResult.imported.networks ?? 0,
-                links: dudeResult.imported.links,
-                monitors: dudeResult.imported.monitors ?? 0,
-                map_name: dudeResult.imported.map_name,
-              })}
+              {dudeResult.imported.map_names && dudeResult.imported.map_names.length > 1
+                ? t('{devices} equipos · {networks} redes · {portals} portales · {links} enlaces · {monitors} monitores → {maps} mapas (raíz: "{map_name}")', {
+                    devices: dudeResult.imported.devices,
+                    networks: dudeResult.imported.networks ?? 0,
+                    portals: dudeResult.imported.portals ?? 0,
+                    links: dudeResult.imported.links,
+                    monitors: dudeResult.imported.monitors ?? 0,
+                    maps: dudeResult.imported.map_names.length,
+                    map_name: dudeResult.imported.map_name,
+                  })
+                : t('{devices} equipos · {networks} redes/nubes · {links} enlaces · {monitors} monitores → mapa "{map_name}"', {
+                    devices: dudeResult.imported.devices,
+                    networks: dudeResult.imported.networks ?? 0,
+                    links: dudeResult.imported.links,
+                    monitors: dudeResult.imported.monitors ?? 0,
+                    map_name: dudeResult.imported.map_name,
+                  })}
             </p>
             <p className="hint mono">{dudeResult.source_path}</p>
             {dudeResult.imported.map_id ? (

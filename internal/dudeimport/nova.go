@@ -581,6 +581,7 @@ type novaNode struct {
 
 type novaLink struct {
 	deviceA   uint32
+	hasA      bool
 	mapID     uint32
 	sideB     uint32
 	hasB      bool
@@ -735,7 +736,7 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 	nodesByDev := map[uint32][]novaNode{}
 	links := []novaLink{}
 	canvasNames := map[uint32]string{}
-	canvases := []string{}
+	canvasOrder := []uint32{}
 	linkObjects := 0
 	drops := &linkExtraction{}
 
@@ -791,6 +792,10 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 			ag, _ := novaBool(fields, tagDeviceAgent)
 			snmpOn, _ := novaBool(fields, tagDeviceSNMP)
 			pollInt, _ := novaUint(fields, tagDevicePoll)
+			pollSec := int(int32(pollInt))
+			if pollSec < 10 || pollSec > 86400 {
+				pollSec = 0
+			}
 			rec := &devRec{
 				name:         name,
 				ip:           novaIPv4(fields, tagDeviceIP),
@@ -800,7 +805,7 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 				snmp:         snmpOn,
 				routerOS:     ros,
 				agent:        ag,
-				pollInterval: int(pollInt),
+				pollInterval: pollSec,
 			}
 			if tid, ok := novaUint(fields, tagDeviceType); ok && tid != 0xffffffff {
 				rec.typeID, rec.hasType = uint32(tid), true
@@ -839,11 +844,15 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 				enabled = en
 			}
 			interval, _ := novaUint(fields, tagServiceInterval)
+			intSec := int(int32(interval))
+			if intSec < 10 || intSec > 86400 {
+				intSec = 0
+			}
 			services = append(services, novaService{
 				deviceID: uint32(devID),
 				probeID:  uint32(probeID),
 				enabled:  enabled,
-				interval: int(interval),
+				interval: intSec,
 			})
 		case classProbe:
 			name, _ := novaStr(fields, tagName)
@@ -852,23 +861,31 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 				continue
 			}
 			port, _ := novaUint(fields, tagProbePort)
-			probes[objID] = novaProbe{name: name, port: int(port)}
+			portInt := int(int32(port))
+			if portInt < 0 || portInt > 65535 {
+				portInt = 0
+			}
+			probes[objID] = novaProbe{name: name, port: portInt}
 		case classLinkType:
 			name, _ := novaStr(fields, tagName)
 			style, _ := novaUint(fields, tagLinkTypeStyle)
 			width, _ := novaUint(fields, tagLinkTypeWidth)
 			speed, _ := novaUint(fields, tagLinkTypeSpeed)
+			wInt := int(int32(width))
+			if wInt < 0 || wInt > 20 {
+				wInt = 0
+			}
 			linkTypes[objID] = novaLinkType{
 				name:      strings.TrimSpace(name),
 				style:     style,
-				thickness: int(width),
+				thickness: wInt,
 				speedBps:  int64(speed),
 			}
 		case classNode:
 			x, _ := novaUint(fields, tagNodeX)
 			y, _ := novaUint(fields, tagNodeY)
 			mapID, _ := novaUint(fields, tagNodeMapID)
-			node := novaNode{mapID: uint32(mapID), x: float64(x), y: float64(y)}
+			node := novaNode{mapID: uint32(mapID), x: float64(int32(x)), y: float64(int32(y))}
 			// Link-info boxes have no device of their own: they point at the
 			// two nodes the link joins, which is where the endpoints live.
 			if e1, ok := novaUint(fields, tagNodeEndpoint1); ok && e1 != sentinelU32 {
@@ -896,19 +913,24 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 		case classLink:
 			linkObjects++
 			a, okA := novaUint(fields, tagLinkDeviceA)
-			if !okA {
-				drops.drop("link without an A-side device id (tag 0x55f1)")
-				continue
-			}
 			mapID, _ := novaUint(fields, tagLinkMapID)
-			link := novaLink{deviceA: uint32(a), mapID: uint32(mapID)}
-			// The B side is a map-node id (0x55F5) in current versions and a
+			link := novaLink{
+				deviceA: uint32(a),
+				hasA:    okA && a != 0 && a != sentinelU32,
+				mapID:   uint32(mapID),
+			}
+			// The B side is a link-info box node id (0x55F5) in current versions
+			// (which carries both true canvas endpoints in 0x5DDB/0x5DDC) and a
 			// plain device id in some others (0x55F4/0x55F5); both are stored
 			// and resolved after all objects are known.
-			if b, ok := novaUint(fields, tagLinkSideB); ok {
+			if b, ok := novaUint(fields, tagLinkSideB); ok && b != sentinelU32 {
 				link.sideB, link.hasB = uint32(b), true
-			} else if b, ok := novaUint(fields, tagLinkMapID); ok {
+			} else if b, ok := novaUint(fields, tagLinkMapID); ok && b != sentinelU32 {
 				link.sideB, link.hasB = uint32(b), true
+			}
+			if !link.hasA && !link.hasB {
+				drops.drop("link without endpoints (tags 0x55f1/0x55f5)")
+				continue
 			}
 			if !link.hasB {
 				drops.drop("link without a B-side id (tags 0x55f4/0x55f5)")
@@ -939,8 +961,10 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 		case classCanvas:
 			if name, ok := novaStr(fields, tagName); ok {
 				if n := strings.TrimSpace(name); n != "" {
-					canvasNames[objID] = n
-					canvases = append(canvases, n)
+					if _, dup := canvasNames[objID]; !dup {
+						canvasNames[objID] = n
+						canvasOrder = append(canvasOrder, objID)
+					}
 				}
 			}
 		}
@@ -949,41 +973,194 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 		return nil, fmt.Errorf("dudeimport: read objs table: %w", err)
 	}
 
-	// Second pass: resolve ids (devices AND network/cloud objects) to names.
+	// Disambiguate duplicate device names across different Dude device IDs:
+	// - If two Dude objects share the same name AND same IP, merge their
+	//   canvas placements so the physical device appears on every map without
+	//   violating unique IP constraints.
+	// - If two Dude objects share the same name but have DIFFERENT IPs, keep
+	//   both by appending " (<ip>)" (or map/sequence suffix) to the duplicate.
+	mergedInto := map[uint32]uint32{}
+	primaryByName := map[string]uint32{}
+	usedDevNames := map[string]bool{}
+	for _, id := range order {
+		rec := devices[id]
+		if prevID, exists := primaryByName[rec.name]; !exists {
+			primaryByName[rec.name] = id
+			usedDevNames[rec.name] = true
+		} else {
+			prev := devices[prevID]
+			if prev.ip == rec.ip {
+				// Same physical device duplicated in Dude: merge placements.
+				nodesByDev[prevID] = append(nodesByDev[prevID], nodesByDev[id]...)
+				mergedInto[id] = prevID
+			} else {
+				base := rec.name
+				cand := ""
+				if rec.ip != "" {
+					c := fmt.Sprintf("%s (%s)", base, rec.ip)
+					if !usedDevNames[c] {
+						cand = c
+					}
+				}
+				if cand == "" {
+					if placed := nodesByDev[id]; len(placed) > 0 {
+						if mn := canvasNames[placed[0].mapID]; mn != "" {
+							c := fmt.Sprintf("%s (%s)", base, mn)
+							if !usedDevNames[c] {
+								cand = c
+							}
+						}
+					}
+				}
+				if cand == "" {
+					for seq := 2; ; seq++ {
+						c := fmt.Sprintf("%s (#%d)", base, seq)
+						if !usedDevNames[c] {
+							cand = c
+							break
+						}
+					}
+				}
+				rec.name = cand
+				usedDevNames[cand] = true
+				primaryByName[cand] = id
+			}
+		}
+	}
+
+	// Extract Submap Portal nodes (classNode whose tagNodeDeviceID points to a
+	// canvas id) and infer the parent-child map hierarchy via BFS from the root.
+	nodeIDs := make([]uint32, 0, len(nodesByID))
+	for nid := range nodesByID {
+		nodeIDs = append(nodeIDs, nid)
+	}
+	sort.Slice(nodeIDs, func(i, j int) bool { return nodeIDs[i] < nodeIDs[j] })
+
+	outPortals := []Portal{}
+	submapEdges := map[uint32][]uint32{}
+	submapEdgeSeen := map[[2]uint32]bool{}
+	for _, nid := range nodeIDs {
+		node := nodesByID[nid]
+		if node.deviceID == 0 || node.deviceID == sentinelU32 {
+			continue
+		}
+		targetMapName, isCanvas := canvasNames[node.deviceID]
+		if !isCanvas {
+			continue
+		}
+		srcMapName := canvasNames[node.mapID]
+		if srcMapName == "" || node.mapID == node.deviceID {
+			continue
+		}
+		outPortals = append(outPortals, Portal{
+			MapName:   srcMapName,
+			TargetMap: targetMapName,
+			X:         node.x,
+			Y:         node.y,
+		})
+		edge := [2]uint32{node.mapID, node.deviceID}
+		if !submapEdgeSeen[edge] {
+			submapEdgeSeen[edge] = true
+			submapEdges[node.mapID] = append(submapEdges[node.mapID], node.deviceID)
+		}
+	}
+
+	parentMapID := map[uint32]uint32{}
+	if len(submapEdges) > 0 && len(canvasOrder) > 1 {
+		// Pick the root overview canvas: highest outgoing submap portal count
+		// (tie-break: earliest canvas in objs.id order).
+		rootID := canvasOrder[0]
+		bestOut := -1
+		for _, cid := range canvasOrder {
+			deg := len(submapEdges[cid])
+			if deg > bestOut {
+				bestOut = deg
+				rootID = cid
+			}
+		}
+		visited := map[uint32]bool{rootID: true}
+		queue := []uint32{rootID}
+		for len(queue) > 0 {
+			u := queue[0]
+			queue = queue[1:]
+			for _, v := range submapEdges[u] {
+				if !visited[v] {
+					visited[v] = true
+					parentMapID[v] = u
+					queue = append(queue, v)
+				}
+			}
+		}
+		// Any unvisited submap that has a back-portal pointing to a visited map
+		// (e.g. a submap created without a forward icon on the overview canvas)
+		// attaches cleanly under that target map.
+		for _, cid := range canvasOrder {
+			if visited[cid] {
+				continue
+			}
+			for _, target := range submapEdges[cid] {
+				if visited[target] {
+					parentMapID[cid] = target
+					visited[cid] = true
+					break
+				}
+			}
+		}
+	}
+
+	// Second pass: resolve ids (devices, networks/clouds, AND submap portals) to names.
+	type endpointKind uint8
+	const (
+		epDevice endpointKind = iota
+		epNetwork
+		epPortal
+	)
 	type endpointRef struct {
-		name      string
-		isNetwork bool
+		name string
+		kind endpointKind
 	}
 	resolveID := func(id uint32) (endpointRef, bool) {
 		if id == 0 || id == sentinelU32 {
 			return endpointRef{}, false
 		}
+		if primary, ok := mergedInto[id]; ok {
+			id = primary
+		}
 		if rec, ok := devices[id]; ok {
-			return endpointRef{name: rec.name, isNetwork: false}, true
+			return endpointRef{name: rec.name, kind: epDevice}, true
 		}
 		if netRec, ok := networks[id]; ok {
-			return endpointRef{name: netRec.name, isNetwork: true}, true
+			return endpointRef{name: netRec.name, kind: epNetwork}, true
+		}
+		if cname, ok := canvasNames[id]; ok {
+			return endpointRef{name: cname, kind: epPortal}, true
 		}
 		if node, ok := nodesByID[id]; ok {
-			if rec, ok := devices[node.deviceID]; ok {
-				return endpointRef{name: rec.name, isNetwork: false}, true
+			target := node.deviceID
+			if primary, ok := mergedInto[target]; ok {
+				target = primary
 			}
-			if netRec, ok := networks[node.deviceID]; ok {
-				return endpointRef{name: netRec.name, isNetwork: true}, true
+			if rec, ok := devices[target]; ok {
+				return endpointRef{name: rec.name, kind: epDevice}, true
+			}
+			if netRec, ok := networks[target]; ok {
+				return endpointRef{name: netRec.name, kind: epNetwork}, true
+			}
+			if cname, ok := canvasNames[target]; ok {
+				return endpointRef{name: cname, kind: epPortal}, true
 			}
 		}
 		return endpointRef{}, false
 	}
-	// otherEndpoint resolves the B side when the link stores a link-info
-	// box: that box holds the two canvas nodes the link joins (0x5DDB/0x5DDC),
-	// so the endpoint that is not side A is the peer (device OR network cloud).
+	// otherEndpoint resolves the B side when a link-info box only resolves one
+	// side directly and pairs it with the link's deviceA.
 	otherEndpoint := func(boxID uint32, refA endpointRef) (endpointRef, bool) {
 		box, ok := nodesByID[boxID]
 		if !ok || !box.hasEndpoint {
 			return endpointRef{}, false
 		}
 		for _, endpoint := range []uint32{box.endpoint1, box.endpoint2} {
-			if ref, ok := resolveID(endpoint); ok && (ref.name != refA.name || ref.isNetwork != refA.isNetwork) {
+			if ref, ok := resolveID(endpoint); ok && ref != refA {
 				return ref, true
 			}
 		}
@@ -992,6 +1169,9 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 
 	out := make([]Device, 0, len(order))
 	for _, id := range order {
+		if _, merged := mergedInto[id]; merged {
+			continue
+		}
 		rec := devices[id]
 		d := Device{
 			Name:         rec.name,
@@ -1009,9 +1189,17 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 		}
 		if placed := nodesByDev[id]; len(placed) > 0 {
 			d.X, d.Y = placed[0].x, placed[0].y
+			seenMapPlace := map[string]bool{}
 			for _, n := range placed {
+				mn := canvasNames[n.mapID]
+				if mn != "" && seenMapPlace[mn] {
+					continue
+				}
+				if mn != "" {
+					seenMapPlace[mn] = true
+				}
 				d.Placements = append(d.Placements, Placement{
-					MapName: canvasNames[n.mapID],
+					MapName: mn,
 					X:       n.x,
 					Y:       n.y,
 				})
@@ -1090,8 +1278,10 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 		}
 		return ifaces[i].Name < ifaces[j].Name
 	})
-	// ifaceNameOf maps a monitor id to the interface it measures.
-	ifaceNameOf := func(monitorID uint32) string {
+	// ifaceForMonitor returns the interface name measured by monitorID only when
+	// it belongs to sideA (preventing a remote mastering device's interface from
+	// being misbound to a different endpoint).
+	ifaceForMonitor := func(monitorID uint32, sideADevice string) string {
 		if monitorID == 0 {
 			return ""
 		}
@@ -1099,38 +1289,88 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 		if !ok {
 			return ""
 		}
+		if sideADevice != "" && key.device != "" && key.device != sideADevice {
+			return ""
+		}
 		return key.name
 	}
 
 	resolvedLinks := make([]Link, 0, len(links))
 	for _, l := range links {
-		refA, okA := resolveID(l.deviceA)
-		if !okA {
-			drops.drop(fmt.Sprintf("link A side (object %d) does not resolve to a device", l.deviceA))
-			continue
-		}
-		refB, okB := endpointRef{}, false
+		var refA, refB endpointRef
+		var okA, okB bool
+		linkMapName := canvasNames[l.mapID]
+
+		// Prefer the link-info box's exact canvas endpoints (0x5DDB / 0x5DDC)
+		// because 0x55F1 is The Dude's SNMP mastering device, which may differ
+		// from (or be missing relative to) the two visual endpoints on the map.
 		if l.hasB {
-			refB, okB = resolveID(l.sideB)
-			if !okB {
-				refB, okB = otherEndpoint(l.sideB, refA)
+			if box, isBox := nodesByID[l.sideB]; isBox && box.hasEndpoint {
+				if linkMapName == "" {
+					linkMapName = canvasNames[box.mapID]
+				}
+				r1, o1 := resolveID(box.endpoint1)
+				r2, o2 := resolveID(box.endpoint2)
+				if o1 && o2 {
+					refA, okA = r1, true
+					refB, okB = r2, true
+					// Orient so the mastering device (0x55F1) sits on side A when it
+					// matches endpoint2, allowing LocalIface to bind cleanly.
+					if l.hasA {
+						if masterRef, okM := resolveID(l.deviceA); okM && masterRef == refB {
+							refA, refB = refB, refA
+						}
+					}
+				}
 			}
 		}
-		if !okB {
-			drops.drop(fmt.Sprintf("link B side (object %d) does not resolve to a device", l.sideB))
+
+		// Fallback for direct links (no link-info box) or partial boxes.
+		if !okA || !okB {
+			if l.hasA {
+				refA, okA = resolveID(l.deviceA)
+			}
+			if !okA {
+				drops.drop(fmt.Sprintf("link A side (object %d) does not resolve to an element", l.deviceA))
+				continue
+			}
+			if l.hasB {
+				refB, okB = resolveID(l.sideB)
+				if !okB {
+					refB, okB = otherEndpoint(l.sideB, refA)
+				}
+			}
+			if !okB {
+				drops.drop(fmt.Sprintf("link B side (object %d) does not resolve to an element", l.sideB))
+				continue
+			}
+		}
+
+		if refA == refB {
+			drops.drop(fmt.Sprintf("link %q has the same element on both sides", refA.name))
 			continue
 		}
-		if refA.name == refB.name && refA.isNetwork == refB.isNetwork {
-			drops.drop(fmt.Sprintf("link %q has the same device on both sides", refA.name))
-			continue
+
+		localIface := ""
+		if refA.kind == epDevice {
+			localIface = ifaceForMonitor(l.monitorTx, refA.name)
 		}
+		if localIface == "" && refB.kind == epDevice {
+			if alt := ifaceForMonitor(l.monitorTx, refB.name); alt != "" {
+				refA, refB = refB, refA
+				localIface = alt
+			}
+		}
+
 		rl := Link{
 			A:               refA.name,
 			B:               refB.name,
-			MapName:         canvasNames[l.mapID],
-			LocalIface:      ifaceNameOf(l.monitorTx),
-			SourceIsNetwork: refA.isNetwork,
-			TargetIsNetwork: refB.isNetwork,
+			MapName:         linkMapName,
+			LocalIface:      localIface,
+			SourceIsNetwork: refA.kind == epNetwork,
+			TargetIsNetwork: refB.kind == epNetwork,
+			SourceIsPortal:  refA.kind == epPortal,
+			TargetIsPortal:  refB.kind == epPortal,
 		}
 		if lt, ok := linkTypes[l.typeID]; ok {
 			rl.TypeName = lt.name
@@ -1144,7 +1384,11 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 	// Reconstruct ServiceMonitors from Dude device services + probes.
 	outMonitors := make([]ServiceMonitor, 0, len(services))
 	for _, svc := range services {
-		dev, okDev := devices[svc.deviceID]
+		devID := svc.deviceID
+		if primary, ok := mergedInto[devID]; ok {
+			devID = primary
+		}
+		dev, okDev := devices[devID]
 		prb, okPrb := probes[svc.probeID]
 		if !okDev || !okPrb {
 			continue
@@ -1168,14 +1412,18 @@ func extractNova(ctx context.Context, db *sql.DB) (*Inventory, error) {
 		})
 	}
 
-	maps := make([]Map, 0, len(canvases))
-	for _, c := range canvases {
-		maps = append(maps, Map{Name: c})
+	maps := make([]Map, 0, len(canvasOrder))
+	for _, cid := range canvasOrder {
+		maps = append(maps, Map{
+			Name:       canvasNames[cid],
+			ParentName: canvasNames[parentMapID[cid]],
+		})
 	}
 	return &Inventory{
 		Format:        FormatNova,
 		Devices:       out,
 		Networks:      outNets,
+		Portals:       outPortals,
 		Links:         resolvedLinks,
 		Maps:          maps,
 		Interfaces:    ifaces,

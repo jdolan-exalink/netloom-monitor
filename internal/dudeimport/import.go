@@ -30,6 +30,8 @@ const (
 	elementHeight = 64
 	networkWidth  = 148
 	networkHeight = 68
+	portalWidth   = 176
+	portalHeight  = 104
 
 	// Grid fallback for devices without a Dude position.
 	gridColumns  = 4
@@ -64,6 +66,7 @@ type Result struct {
 	Format            string
 	SourceDevices     int
 	SourceNetworks    int
+	SourcePortals     int
 	SourceLinks       int
 	SourceMonitors    int
 	SourceMaps        int
@@ -76,6 +79,8 @@ type Result struct {
 	DevicesReused     int
 	NetworksCreated   int
 	NetworksReused    int
+	PortalsCreated    int
+	PortalsReused     int
 	ElementsCreated   int
 	ElementsReused    int
 	ElementsSkipped   int
@@ -133,6 +138,7 @@ func Import(ctx context.Context, s *store.Store, opts Options) (*Result, error) 
 		Format:            inv.Format,
 		SourceDevices:     len(inv.Devices),
 		SourceNetworks:    len(inv.Networks),
+		SourcePortals:     len(inv.Portals),
 		SourceLinks:       len(inv.Links),
 		SourceMonitors:    len(inv.Monitors),
 		SourceMaps:        len(inv.Maps),
@@ -185,9 +191,13 @@ func Import(ctx context.Context, s *store.Store, opts Options) (*Result, error) 
 	// Determine target maps: multi-map when PreserveMapNames is enabled and
 	// Dude defines multiple canvases, otherwise a single target map.
 	targetCanvases := []string{}
+	parentByCanvas := map[string]string{}
 	if opts.PreserveMapNames && opts.MapName == "" && len(inv.Maps) > 0 {
 		for _, m := range inv.Maps {
 			targetCanvases = append(targetCanvases, m.Name)
+			if m.ParentName != "" {
+				parentByCanvas[m.Name] = m.ParentName
+			}
 		}
 	} else {
 		name := opts.MapName
@@ -202,6 +212,9 @@ func Import(ctx context.Context, s *store.Store, opts Options) (*Result, error) 
 	}
 	multiMap := len(targetCanvases) > 1
 
+	// Phase A: resolve/create all target maps first so parent_map_id and
+	// portal target_map_id references resolve across every map in one pass.
+	mapIDByName := make(map[string]string, len(targetCanvases))
 	for idx, canvasName := range targetCanvases {
 		mapOpts := opts
 		mapOpts.MapName = canvasName
@@ -209,19 +222,49 @@ func Import(ctx context.Context, s *store.Store, opts Options) (*Result, error) 
 		if err != nil {
 			return nil, err
 		}
+		mapIDByName[canvasName] = mapID
 		res.MapNames = append(res.MapNames, canvasName)
 		if idx == 0 {
 			res.MapID, res.MapCreated = mapID, mapCreated
 		}
+	}
+	if !opts.DryRun && multiMap {
+		for _, canvasName := range targetCanvases {
+			parentName := parentByCanvas[canvasName]
+			if parentName == "" {
+				continue
+			}
+			childID := mapIDByName[canvasName]
+			parentID := mapIDByName[parentName]
+			if childID != "" && parentID != "" && childID != parentID {
+				_, _ = s.Pool.Exec(ctx, `
+					update maps set parent_map_id = $2::uuid
+					where id = $1::uuid and tenant_id = $3::uuid and parent_map_id is null`,
+					childID, parentID, opts.TenantID)
+			}
+		}
+	}
+
+	// Hoist interface lookup once across all maps (avoids N redundant queries).
+	ifaces, err := interfaceIDsByDevice(ctx, s, opts, inv, devInfo)
+	if err != nil {
+		return nil, err
+	}
+
+	// Phase B: populate elements (devices, networks, portals) and links per map.
+	for _, canvasName := range targetCanvases {
+		mapOpts := opts
+		mapOpts.MapName = canvasName
+		mapID := mapIDByName[canvasName]
 		canvasFilter := ""
 		if multiMap {
 			canvasFilter = canvasName
 		}
-		netElemIDs, err := importElements(ctx, s, mapOpts, inv, mapID, canvasFilter, devInfo, res)
+		netElemIDs, portalElemIDs, err := importElements(ctx, s, mapOpts, inv, mapID, canvasFilter, devInfo, mapIDByName, res)
 		if err != nil {
 			return nil, err
 		}
-		if err := importLinks(ctx, s, mapOpts, inv, mapID, canvasFilter, devInfo, netElemIDs, res); err != nil {
+		if err := importLinks(ctx, s, mapOpts, inv, mapID, canvasFilter, devInfo, ifaces, netElemIDs, portalElemIDs, res); err != nil {
 			return nil, err
 		}
 	}
@@ -502,6 +545,14 @@ func importInterfaces(ctx context.Context, s *store.Store, opts Options, inv *In
 	unknown := map[string]int{}
 	for _, iface := range inv.Interfaces {
 		dev, ok := devInfo[iface.Device]
+		if opts.DryRun {
+			if ok && dev.id != "" {
+				res.InterfacesReused++
+			} else {
+				res.InterfacesCreated++
+			}
+			continue
+		}
 		if !ok || dev.id == "" {
 			continue
 		}
@@ -509,10 +560,6 @@ func importInterfaces(ctx context.Context, s *store.Store, opts Options, inv *In
 		if index <= 0 {
 			unknown[dev.id]++
 			index = 100000 + unknown[dev.id]
-		}
-		if opts.DryRun {
-			res.InterfacesCreated++
-			continue
 		}
 		var inserted bool
 		err := s.Pool.QueryRow(ctx, `
@@ -578,15 +625,16 @@ func importMonitors(ctx context.Context, s *store.Store, opts Options, inv *Inve
 	}
 	for _, mon := range inv.Monitors {
 		dev, ok := devInfo[mon.Device]
-		if !ok {
-			continue
-		}
 		if opts.DryRun {
 			res.MonitorsCreated++
 			continue
 		}
-		if dev.id == "" {
+		if !ok || dev.id == "" {
 			continue
+		}
+		intervalSec := mon.IntervalSeconds
+		if intervalSec < 10 || intervalSec > 86400 {
+			intervalSec = 60
 		}
 		target := ipByName[mon.Device]
 		if mon.Kind == "tcp" && mon.Port > 0 && target != "" {
@@ -611,7 +659,7 @@ func importMonitors(ctx context.Context, s *store.Store, opts Options, inv *Inve
 			Name:            mon.Name,
 			Kind:            mon.Kind,
 			Target:          target,
-			IntervalSeconds: mon.IntervalSeconds,
+			IntervalSeconds: intervalSec,
 			TimeoutMS:       3000,
 			Enabled:         mon.Enabled,
 			Config:          cfgRaw,
@@ -628,37 +676,53 @@ func importMonitors(ctx context.Context, s *store.Store, opts Options, inv *Inve
 	return nil
 }
 
-// importElements places one kind=device element per device and one kind=network
-// element per Dude cloud/network on the target map, returning network element
-// IDs keyed by network name so importLinks can connect clouds too.
+// importElements places one kind=device element per device, one kind=network
+// element per Dude cloud/network, and one kind=portal element per submap link
+// on the target map, returning network and portal element IDs keyed by name so
+// importLinks can connect clouds and submap portals too.
 func importElements(ctx context.Context, s *store.Store, opts Options, inv *Inventory,
-	mapID, canvasFilter string, devInfo map[string]existingDevice, res *Result) (map[string]string, error) {
-	// Existing elements by device id, and existing network elements by label.
+	mapID, canvasFilter string, devInfo map[string]existingDevice, mapIDByName map[string]string, res *Result) (map[string]string, map[string]string, error) {
+	// Existing elements by device id, existing network elements by label, and
+	// existing portal elements by target_map_id (or label).
 	elemByDevice := map[string]string{}
 	elemByNetwork := map[string]string{}
+	elemByPortalTargetID := map[string]string{}
+	elemByPortalLabel := map[string]string{}
 	if mapID != "" {
 		rows, err := s.Pool.Query(ctx, `
-			select kind, coalesce(device_id::text,''), label, id::text from map_elements
-			where tenant_id=$1::uuid and map_id=$2::uuid and kind in ('device','network')`,
+			select kind, coalesce(device_id::text,''), label, coalesce(config->>'target_map_id',''), id::text from map_elements
+			where tenant_id=$1::uuid and map_id=$2::uuid and kind in ('device','network','portal')`,
 			opts.TenantID, mapID)
 		if err != nil {
-			return nil, fmt.Errorf("dudeimport: list map elements: %w", err)
+			return nil, nil, fmt.Errorf("dudeimport: list map elements: %w", err)
 		}
 		for rows.Next() {
-			var kind, deviceID, label, elementID string
-			if err := rows.Scan(&kind, &deviceID, &label, &elementID); err != nil {
+			var kind, deviceID, label, targetMapID, elementID string
+			if err := rows.Scan(&kind, &deviceID, &label, &targetMapID, &elementID); err != nil {
 				rows.Close()
-				return nil, fmt.Errorf("dudeimport: scan map element: %w", err)
+				return nil, nil, fmt.Errorf("dudeimport: scan map element: %w", err)
 			}
-			if kind == "device" && deviceID != "" {
-				elemByDevice[deviceID] = elementID
-			} else if kind == "network" && label != "" {
-				elemByNetwork[label] = elementID
+			switch kind {
+			case "device":
+				if deviceID != "" {
+					elemByDevice[deviceID] = elementID
+				}
+			case "network":
+				if label != "" {
+					elemByNetwork[label] = elementID
+				}
+			case "portal":
+				if targetMapID != "" {
+					elemByPortalTargetID[targetMapID] = elementID
+				}
+				if label != "" {
+					elemByPortalLabel[label] = elementID
+				}
 			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			return nil, fmt.Errorf("dudeimport: list map elements: %w", err)
+			return nil, nil, fmt.Errorf("dudeimport: list map elements: %w", err)
 		}
 		rows.Close()
 	}
@@ -699,7 +763,7 @@ func importElements(ctx context.Context, s *store.Store, opts Options, inv *Inve
 				res.ElementsReused++
 				continue
 			}
-			return nil, fmt.Errorf("dudeimport: add map element for %q: %w", d.Name, err)
+			return nil, nil, fmt.Errorf("dudeimport: add map element for %q: %w", d.Name, err)
 		}
 		res.ElementsCreated++
 	}
@@ -732,19 +796,76 @@ func importElements(ctx context.Context, s *store.Store, opts Options, inv *Inve
 			Config: cfgRaw,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("dudeimport: add network element %q: %w", n.Name, err)
+			return nil, nil, fmt.Errorf("dudeimport: add network element %q: %w", n.Name, err)
 		}
 		elemByNetwork[n.Name] = el.ID
 		res.NetworksCreated++
 	}
 
-	return elemByNetwork, nil
+	// Import Submap Portal objects as kind="portal" (only in multi-map imports
+	// where the target canvas exists as its own map).
+	elemByPortalName := map[string]string{}
+	if canvasFilter != "" {
+		for _, p := range inv.Portals {
+			if p.MapName != canvasFilter {
+				continue
+			}
+			targetMapID, targetExists := mapIDByName[p.TargetMap]
+			if !targetExists {
+				continue
+			}
+			if targetMapID != "" && targetMapID == mapID {
+				continue
+			}
+			if existingID := elemByPortalTargetID[targetMapID]; existingID != "" {
+				elemByPortalName[p.TargetMap] = existingID
+				res.PortalsReused++
+				continue
+			}
+			if existingID := elemByPortalLabel[p.TargetMap]; existingID != "" {
+				elemByPortalName[p.TargetMap] = existingID
+				res.PortalsReused++
+				continue
+			}
+			if opts.DryRun {
+				elemByPortalName[p.TargetMap] = "dry-portal:" + p.TargetMap
+				res.PortalsCreated++
+				continue
+			}
+			if targetMapID == "" {
+				continue
+			}
+			cfgRaw, _ := json.Marshal(map[string]any{
+				"source":        "dude",
+				"target_map_id": targetMapID,
+			})
+			el, err := s.AddElement(ctx, opts.TenantID, mapID, store.AddElementInput{
+				Kind:   "portal",
+				Label:  p.TargetMap,
+				X:      p.X,
+				Y:      p.Y,
+				Width:  portalWidth,
+				Height: portalHeight,
+				Config: cfgRaw,
+			})
+			if err != nil {
+				return nil, nil, fmt.Errorf("dudeimport: add portal element %q: %w", p.TargetMap, err)
+			}
+			elemByPortalTargetID[targetMapID] = el.ID
+			elemByPortalLabel[p.TargetMap] = el.ID
+			elemByPortalName[p.TargetMap] = el.ID
+			res.PortalsCreated++
+		}
+	}
+
+	return elemByNetwork, elemByPortalName, nil
 }
 
-// importLinks creates map links between the elements of both endpoints (devices
-// or networks), binding Dude interfaces and preserving link type config.
+// importLinks creates map links between the elements of both endpoints (devices,
+// networks, or submap portals), binding Dude interfaces and preserving link type config.
 func importLinks(ctx context.Context, s *store.Store, opts Options, inv *Inventory,
-	mapID, canvasFilter string, devInfo map[string]existingDevice, netElemIDs map[string]string, res *Result) error {
+	mapID, canvasFilter string, devInfo map[string]existingDevice, ifaces map[string]map[string]string,
+	netElemIDs, portalElemIDs map[string]string, res *Result) error {
 	if len(inv.Links) == 0 {
 		return nil
 	}
@@ -784,17 +905,26 @@ func importLinks(ctx context.Context, s *store.Store, opts Options, inv *Invento
 		rows.Close()
 	}
 
-	ifaces, err := interfaceIDsByDevice(ctx, s, opts, inv, devInfo)
-	if err != nil {
-		return err
-	}
-
 	positions := layoutPositionsForCanvas(inv, canvasFilter)
 	for _, n := range inv.Networks {
-		positions["net:"+n.Name] = [2]float64{n.X, n.Y}
+		if canvasFilter == "" || n.MapName == "" || n.MapName == canvasFilter {
+			positions["net:"+n.Name] = [2]float64{n.X, n.Y}
+		}
+	}
+	for _, p := range inv.Portals {
+		if canvasFilter == "" || p.MapName == canvasFilter {
+			positions["portal:"+p.TargetMap] = [2]float64{p.X, p.Y}
+		}
 	}
 
-	resolveElem := func(name string, isNetwork bool) (elemID, devID string, pos [2]float64, ok bool) {
+	resolveElem := func(name string, isNetwork, isPortal bool) (elemID, devID string, pos [2]float64, ok bool) {
+		if isPortal {
+			id := portalElemIDs[name]
+			if id == "" && opts.DryRun && canvasFilter != "" {
+				return "dry-portal:" + name, "", positions["portal:"+name], true
+			}
+			return id, "", positions["portal:"+name], id != ""
+		}
 		if isNetwork {
 			id := netElemIDs[name]
 			if id == "" && opts.DryRun {
@@ -820,8 +950,8 @@ func importLinks(ctx context.Context, s *store.Store, opts Options, inv *Invento
 		if canvasFilter != "" && l.MapName != "" && l.MapName != canvasFilter {
 			continue
 		}
-		elemA, devIDA, posA, okA := resolveElem(l.A, l.SourceIsNetwork)
-		elemB, devIDB, posB, okB := resolveElem(l.B, l.TargetIsNetwork)
+		elemA, devIDA, posA, okA := resolveElem(l.A, l.SourceIsNetwork, l.SourceIsPortal)
+		elemB, devIDB, posB, okB := resolveElem(l.B, l.TargetIsNetwork, l.TargetIsPortal)
 		if !okA || !okB {
 			if opts.DryRun {
 				res.LinksCreated++

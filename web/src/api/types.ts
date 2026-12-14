@@ -1123,6 +1123,8 @@ export interface DudeImportResult {
     devices_reused?: number
     networks?: number
     networks_created?: number
+    portals?: number
+    portals_created?: number
     elements: number
     links: number
     links_created?: number

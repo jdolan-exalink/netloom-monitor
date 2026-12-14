@@ -97,6 +97,8 @@ export function MapsPage() {
   const [siteId, setSiteId] = useState('')
   const [parentId, setParentId] = useState('')
   const [creating, setCreating] = useState(false)
+  const [query, setQuery] = useState('')
+  const [scope, setScope] = useState<'all' | 'root' | 'submaps'>('all')
   const t = useT()
 
   async function load() {
@@ -116,6 +118,24 @@ export function MapsPage() {
   }, [])
 
   const byId = useMemo(() => new Map(maps.map((item) => [item.id, item])), [maps])
+  const rootCount = useMemo(() => maps.filter((m) => !m.parent_map_id).length, [maps])
+  const submapCount = maps.length - rootCount
+  const filteredMaps = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const list = maps.filter((m) => {
+      if (scope === 'root' && m.parent_map_id) return false
+      if (scope === 'submaps' && !m.parent_map_id) return false
+      if (!q) return true
+      const parentName = m.parent_map_id ? (byId.get(m.parent_map_id)?.name ?? '') : ''
+      return m.name.toLowerCase().includes(q) || parentName.toLowerCase().includes(q)
+    })
+    return [...list].sort((a, b) => {
+      const aRoot = a.parent_map_id ? 1 : 0
+      const bRoot = b.parent_map_id ? 1 : 0
+      if (aRoot !== bRoot) return aRoot - bRoot
+      return a.name.localeCompare(b.name)
+    })
+  }, [maps, query, scope, byId])
 
   async function create() {
     if (!name.trim()) return
@@ -176,8 +196,33 @@ export function MapsPage() {
       {!loading && maps.length === 0 ? (
         <EmptyState title={t('Todavía no hay mapas')}>{t('Creá el primer mapa, descubrí tu red o importá un dude.db para empezar.')}</EmptyState>
       ) : (
-        <div className="map-grid">
-          {maps.map((map) => (
+        <>
+          {maps.length > 6 ? (
+            <div className="action-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t('Buscar mapa o submapa…')}
+                style={{ minWidth: 240, maxWidth: 340, flex: '1 1 240px' }}
+              />
+              <div className="action-row" style={{ gap: 6 }}>
+                <button type="button" className={`button small ${scope === 'all' ? 'primary' : 'ghost'}`} onClick={() => setScope('all')}>
+                  {t('Todos')} ({maps.length})
+                </button>
+                <button type="button" className={`button small ${scope === 'root' ? 'primary' : 'ghost'}`} onClick={() => setScope('root')}>
+                  {t('Raíz')} ({rootCount})
+                </button>
+                {submapCount > 0 ? (
+                  <button type="button" className={`button small ${scope === 'submaps' ? 'primary' : 'ghost'}`} onClick={() => setScope('submaps')}>
+                    {t('Submapas')} ({submapCount})
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          <div className="map-grid">
+            {filteredMaps.map((map) => (
             <Link key={map.id} to={`/maps/${map.id}`} className="map-card">
               <MapThumbnail preview={map.preview} />
               <div className="map-card-body">
@@ -220,7 +265,8 @@ export function MapsPage() {
               </div>
             </Link>
           ))}
-        </div>
+          </div>
+        </>
       )}
 
       {showCreate ? (

@@ -2,6 +2,27 @@
 
 All notable changes to **NetLoom Monitor** will be documented in this file.
 
+## [0.2.0] - 2026-12-14
+
+### Added
+- **The Dude multi-map & submap portals (`internal/dudeimport`)**:
+  - Automatic extraction of Dude submap portal elements (`kind="portal"` with `config.target_map_id`) across multi-map databases and automatic parent/child hierarchy inference (`maps.parent_map_id`) via cycle-free BFS from the root overview map.
+  - Root overview maps are sorted first so post-import navigation ("Abrir mapa importado") lands directly on the top-level map instead of an arbitrary alphabetical submap.
+  - Links to/from submap portals (`device ↔ portal`, `network ↔ portal`) are now preserved 100% during import and enabled in `store.CreateLink`.
+  - Smart duplicate device name handling: identical-IP duplicates merge canvas placements across maps, while distinct-IP devices sharing a name are cleanly disambiguated as `"name (ip)"` instead of being silently dropped.
+- **Multi-map UI scalability (`MapsPage.tsx`, `styles.css`, `SetupPage.tsx`)**:
+  - Search bar and `Todos / Raíz / Submapas` filters on the Maps index page with root-first ordering for installations with dozens of submaps.
+  - Horizontally scrollable single-row `.submap-strip` so maps with 30+ submaps never wrap over the canvas.
+  - Dude upload preview/result now displays imported portal counts and compact multi-map summaries.
+- **Database performance (`migrations/0013_metric_samples_device_fk_idx.sql`)**:
+  - Added `metric_samples_device_id_idx` on `metric_samples(device_id)` so cascading deletes on devices never full-scan `metric_samples`.
+
+### Fixed
+- **Dude Nova link-box endpoint resolution**: links now read the exact visual canvas endpoints (`0x5DDB` / `0x5DDC`) from the link-info box instead of assuming the SNMP mastering device (`0x55F1`) is always endpoint A — fixing links where the mastering device differs from the drawn endpoints or was removed.
+- **Dude signed int32 interval crash**: clamped negative/sentinel `int32` service polling intervals (e.g. `0xffffffea` / `4294967274`) cleanly to `[10..86400]` seconds, preventing PostgreSQL `int4` overflow crashes during large imports.
+- **Dude Dry-Run preview counts**: `importMonitors` and `importInterfaces` now report accurate preview counts during dry-run instead of `0`.
+- **Large import timeouts**: increased Dude upload/SSH import timeout to `180s` (`setup_handlers.go` & `web/nginx.conf`) and hoisted interface lookups once across all maps.
+
 ## [0.1.2] - 2026-12-14
 
 ### Fixed
