@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api/client'
 import type { Device } from '../api/types'
-import { Icon } from './Icons'
+import { PopupCloseButton } from './PopupCloseButton'
 import { StatusBadge } from './Indicators'
 import { useT } from '../i18n'
 import { statusLabel } from '../utils/format'
@@ -84,9 +84,7 @@ export function AddDeviceDialog({ mapId, existingDeviceIds, onClose, onAdded }: 
             <h2>{t('Agregar dispositivo al mapa')}</h2>
             <p>{t('Un dispositivo puede aparecer en varios mapas sin duplicar el monitoreo.')}</p>
           </div>
-          <button className="icon-button" onClick={onClose} aria-label={t('Cerrar')}>
-            <Icon name="close" />
-          </button>
+          <PopupCloseButton onClick={onClose} />
         </div>
         <label className="field">
           <span>{t('Buscar')}</span>

@@ -2,7 +2,7 @@ import { useId } from 'react'
 import type { DeviceIconName } from '../flow/DeviceNode'
 
 interface HardwareSvgProps {
-  kind: DeviceIconName | 'vpn' | 'cloud'
+  kind: DeviceIconName | 'vpn' | 'cloud' | 'devIspCloud'
   className?: string
   width?: number | string
   height?: number | string
@@ -331,6 +331,25 @@ export function HardwareSvg({ kind, className, width, height }: HardwareSvgProps
           </>
         )
 
+      case 'devVpnNetloom':
+        return (
+          <>
+            {/* Metallic VPN gateway chassis with NetLoom teal woven mesh shield */}
+            <rect x={10} y={17} width={80} height={21} rx={3.5} fill={`url(#${darkMetalId})`} stroke="#14b8a6" strokeWidth={1.1} />
+            <path d="M13 17 L20 11 H80 L87 17" fill="#6b7e92" stroke="#4d6073" strokeWidth={0.7} />
+            {/* Woven loom mesh lines */}
+            <path d="M17 23 H47 M17 28 H47 M17 33 H41" stroke="#2dd4bf" strokeWidth={1.3} strokeLinecap="round" />
+            <path d="M24 20 V35 M34 20 V35 M44 20 V33" stroke="#38bdf8" strokeWidth={1.1} strokeOpacity={0.75} strokeLinecap="round" />
+            <circle cx={24} cy={23} r={1.7} fill="#5eead4" />
+            <circle cx={34} cy={28} r={1.7} fill="#38bdf8" />
+            {/* Teal NetLoom shield badge */}
+            <path d="M68 12 L79 16 V24 C79 30 74.2 33.8 68 35.8 C61.8 33.8 57 30 57 24 V16 Z" fill="#0d9488" stroke="#99f6e4" strokeWidth={1} />
+            <path d="M62.5 21.5 L68 18 L73.5 21.5 V26.5 L68 30 L62.5 26.5 Z" fill="none" stroke="#ecfeff" strokeWidth={1.5} />
+            <circle cx={68} cy={24} r={2} fill="#ecfeff" />
+            <circle cx={83} cy={22} r={1.6} fill="#46cfa4" />
+          </>
+        )
+
       case 'vpn':
         return (
           <>
@@ -338,6 +357,28 @@ export function HardwareSvg({ kind, className, width, height }: HardwareSvgProps
             <path d="M40 22 V15 A10 10 0 0 1 60 15 V22" stroke="#bba8f7" strokeWidth={5} fill="none" />
             <circle cx={50} cy={31} r={3} fill="#35264f" />
             <path d="M50 32 V38" stroke="#35264f" strokeWidth={3} />
+          </>
+        )
+
+      case 'devIspCloud':
+        return (
+          <>
+            {/* Modern ISP / Internet Provider cloud with globe meridian and active fiber uplinks */}
+            <path
+              d="M25 35 C10 34 11 16 27 17 C29 4 53 2 63 14 C81 11 91 34 73 35 Z"
+              fill="#153247"
+              stroke="#38bdf8"
+              strokeWidth={1.6}
+            />
+            {/* Globe inside cloud */}
+            <circle cx={49} cy={22} r={9.5} fill="#0e2233" stroke="#60d5fa" strokeWidth={1.2} />
+            <ellipse cx={49} cy={22} rx={4.5} ry={9.5} fill="none" stroke="#60d5fa" strokeWidth={0.9} opacity={0.85} />
+            <path d="M40 22 H58 M41.5 17.5 H56.5 M41.5 26.5 H56.5" stroke="#60d5fa" strokeWidth={0.85} opacity={0.75} />
+            {/* Fiber uplink indicators */}
+            <path d="M27 35 V42 M49 35 V43 M71 35 V42" stroke="#46cfa4" strokeWidth={1.5} strokeLinecap="round" opacity={0.85} />
+            <circle cx={27} cy={42} r={2} fill="#46cfa4" />
+            <circle cx={49} cy={43} r={2.2} fill="#38bdf8" />
+            <circle cx={71} cy={42} r={2} fill="#46cfa4" />
           </>
         )
 

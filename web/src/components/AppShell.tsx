@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { NavLink, useLocation, useNavigate } from 'react-router-dom'
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import type { User } from '../api/types'
 import { useAuth } from '../auth/AuthContext'
 import { useRealtime } from '../realtime/RealtimeContext'
 import { useI18n } from '../i18n'
 import { roleLabel } from '../utils/roles'
 import { Icon } from './Icons'
+import { PopupCloseButton } from './PopupCloseButton'
 
 const NAV = [
   { to: '/', label: 'Dashboard', icon: 'dashboard', end: true },
@@ -36,10 +37,21 @@ function useTheme() {
  */
 const THEME_SWATCHES: Record<string, string[]> = {
   dark: ['#0b111b', '#101a27', '#49d4c3', '#63aff7'],
+  midnight: ['#05070d', '#0b101d', '#6366f1', '#38bdf8'],
+  emerald: ['#071210', '#0c1c19', '#10b981', '#34d399'],
+  nord: ['#181e29', '#212938', '#88c0d0', '#a3be8c'],
+  amber: ['#100e0c', '#191613', '#f59e0b', '#fbbf24'],
   light: ['#f2f6f9', '#ffffff', '#008d83', '#2e84c9'],
 }
 
-const THEME_NAMES: Record<string, string> = { dark: 'Tema oscuro', light: 'Tema claro' }
+const THEME_NAMES: Record<string, string> = {
+  dark: 'NetLoom Dark',
+  midnight: 'OLED Midnight',
+  emerald: 'Emerald NOC',
+  nord: 'Nordic Slate',
+  amber: 'Amber Ops',
+  light: 'NetLoom Light',
+}
 
 function Swatch({ colors, large = false }: { colors: string[]; large?: boolean }) {
   return (
@@ -71,7 +83,10 @@ function ThemePicker({ theme, onChange }: { theme: string; onChange: (value: str
         <>
           <div className="popover-scrim" onClick={() => setOpen(false)} />
           <div className="theme-menu" role="menu" aria-label={t('Temas')}>
-            <span className="popover-title">{t('Tema')}</span>
+            <div className="popover-head-row">
+              <span className="popover-title">{t('Tema')}</span>
+              <PopupCloseButton size="sm" onClick={() => setOpen(false)} />
+            </div>
             {Object.keys(THEME_SWATCHES).map((option) => (
               <button
                 key={option}
@@ -87,6 +102,7 @@ function ThemePicker({ theme, onChange }: { theme: string; onChange: (value: str
                 }}
               >
                 <Swatch colors={THEME_SWATCHES[option]} large />
+                <span className="theme-option-label">{t(THEME_NAMES[option])}</span>
                 <span className="theme-option-check">
                   {theme === option ? <Icon name="check" size={14} /> : null}
                 </span>
@@ -154,10 +170,11 @@ function UserMenu({ user, onLogout }: { user: User | null; onLogout: () => void 
           <div className="user-dropdown" role="menu">
             <div className="user-dropdown-head">
               <span className="avatar">{(user?.display_name ?? '?').slice(0, 1).toUpperCase()}</span>
-              <div>
+              <div style={{ minWidth: 0, flex: 1 }}>
                 <strong>{user?.display_name || user?.email}</strong>
                 <small>{user?.email}</small>
               </div>
+              <PopupCloseButton size="sm" onClick={() => setOpen(false)} />
             </div>
             <div className="user-dropdown-sep" />
             <div className="user-dropdown-row">
@@ -213,9 +230,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
           <div className="brand-text">
             <strong>
-              Net<span>Loom</span>
+              Net<span>loom</span>
             </strong>
-            <small>Monitor · v0.0.1</small>
+            <small>Monitor · v0.1.0</small>
           </div>
           <button
             type="button"
@@ -285,11 +302,19 @@ export function AppShell({ children }: { children: ReactNode }) {
           </button>
           <div className="topbar-title">
             <span className="topbar-product">
-              Monitor<span style={{ color: 'var(--accent)' }}>Loom</span>
+              Net<span style={{ color: 'var(--accent)' }}>loom</span> Monitor
             </span>
             <span className="phase-badge">{tenant?.name ?? 'NOC'}</span>
           </div>
           <div className="topbar-actions">
+            <Link
+              to="/kiosk"
+              className="icon-button"
+              title={t('Modo TV / Kiosco NOC')}
+              aria-label={t('Modo TV / Kiosco NOC')}
+            >
+              <Icon name="tv" size={17} />
+            </Link>
             <ThemePicker theme={theme} onChange={setTheme} />
             <UserMenu user={user} onLogout={logout} />
           </div>

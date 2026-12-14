@@ -8,6 +8,7 @@ import { EN_SETTINGS } from './en/settings'
 import { EN_NODES } from './en/nodes'
 import { EN_SETUP } from './en/setup'
 import { EN_SHELL } from './en/shell'
+import { EN_VPNS } from './en/vpns'
 
 /**
  * Every English translation, keyed by the Spanish source string. Modules own
@@ -25,4 +26,5 @@ export const EN: Record<string, string> = {
   ...EN_LINKS,
   ...EN_SECURITY,
   ...EN_SETUP,
+  ...EN_VPNS,
 }

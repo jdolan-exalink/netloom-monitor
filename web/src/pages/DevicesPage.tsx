@@ -4,6 +4,7 @@ import type { Device, DeviceStatus } from '../api/types'
 import { useAuth } from '../auth/AuthContext'
 import { PageHeader } from '../components/AppShell'
 import { Icon } from '../components/Icons'
+import { PopupCloseButton } from '../components/PopupCloseButton'
 import { EmptyState, SecurityBadge, StatusBadge } from '../components/Indicators'
 import { useT } from '../i18n'
 import { relativeTime, statusLabel } from '../utils/format'
@@ -263,9 +264,7 @@ function CreateDeviceDialog({
             <h2>{t('Agregar dispositivo')}</h2>
             <p>{t('Alta manual en el inventario. El polling real llega en la Fase 03.')}</p>
           </div>
-          <button className="icon-button" onClick={onClose} aria-label={t('Cerrar')}>
-            <Icon name="close" />
-          </button>
+          <PopupCloseButton onClick={onClose} />
         </div>
         <div className="form-grid">
           <label className="field">

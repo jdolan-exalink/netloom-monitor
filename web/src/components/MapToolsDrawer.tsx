@@ -5,6 +5,7 @@ import type { EventItem, SuggestedLink } from '../api/types'
 import { useT } from '../i18n'
 import { relativeTime, severityLabel } from '../utils/format'
 import { Icon } from './Icons'
+import { PopupCloseButton } from './PopupCloseButton'
 
 export interface MapBookmark {
   id: string
@@ -105,9 +106,7 @@ export function MapToolsDrawer({
             MNDP/LLDP
           </button>
         </div>
-        <button type="button" className="icon-button" onClick={onClose} aria-label={t('Cerrar')}>
-          <Icon name="close" size={14} />
-        </button>
+        <PopupCloseButton size="sm" onClick={onClose} />
       </div>
 
       <div className="mtd-body">

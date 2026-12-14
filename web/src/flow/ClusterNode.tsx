@@ -1,6 +1,7 @@
 import { memo, useState } from 'react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { HardwareSvg } from '../components/HardwareSvg'
+import { PopupCloseButton } from '../components/PopupCloseButton'
 import type { ClusterNodeData } from './topologyEngine'
 import { useT } from '../i18n'
 import { tr } from '../i18n/registry'
@@ -69,9 +70,11 @@ export const ClusterNode = memo(function ClusterNode({
         title={t('Clic para ver lista · Doble clic para expandir en el mapa')}
       >
         <div className="cluster-top">
-          <span className={`cluster-badge status-${state}`}>+{count}</span>
+          <span className={`cluster-badge status-${state}`} aria-label={t('{n} equipos compactados', { n: count })}>
+            {count}
+          </span>
           <div className="cluster-head-text">
-            <strong>{t('{n} equipos', { n: count })}</strong>
+            <strong>{t('{n} compactados', { n: count })}</strong>
             <small title={parentName}>{parentName}</small>
           </div>
         </div>
@@ -114,9 +117,12 @@ export const ClusterNode = memo(function ClusterNode({
         >
           <div className="cluster-pop-head">
             <strong>{parentName} ({count})</strong>
-            <button type="button" className="button ghost tiny" onClick={() => onExpand(parentId)}>
-              {t('Expandir en mapa')}
-            </button>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <button type="button" className="button ghost tiny" onClick={() => onExpand(parentId)}>
+                {t('Expandir en mapa')}
+              </button>
+              <PopupCloseButton size="sm" onClick={() => setListOpen(false)} />
+            </div>
           </div>
           <input
             value={query}

@@ -16,6 +16,12 @@ import (
 // ifHCOutOctets with 32-bit fallback, ifOperStatus, ifHighSpeed) and device
 // system resources (CPU, RAM, uptime) for every map link bound to an interface.
 // No simulated or synthetic data is ever generated.
+// LinkAlertEvaluator receives link/WAN down and sustained saturation events.
+type LinkAlertEvaluator interface {
+	EvaluateHysteresis(ctx context.Context, tenantID, key, deviceID, deviceName, eventKind, severity, message string, minConsecutive int)
+	Resolve(ctx context.Context, tenantID, key, deviceID, deviceName, eventKind, message string)
+}
+
 type LinkPoller struct {
 	store            *store.Store
 	service          *Service
@@ -23,6 +29,12 @@ type LinkPoller struct {
 	defaultCommunity string
 	interval         time.Duration
 	timeout          time.Duration
+	alerts           LinkAlertEvaluator
+}
+
+// SetAlertEvaluator attaches an alert engine for link/WAN outage alerts.
+func (p *LinkPoller) SetAlertEvaluator(ev LinkAlertEvaluator) {
+	p.alerts = ev
 }
 
 func NewLinkPoller(st *store.Store, service *Service, log *slog.Logger, defaultCommunity string, interval time.Duration) *LinkPoller {
@@ -145,6 +157,21 @@ func (p *LinkPoller) pollDevice(ctx context.Context, g *devicePollGroup) {
 		// Keep interface speed & operStatus fresh in inventory.
 		if info.Status == "up" || info.Status == "down" || info.SpeedBps > 0 {
 			_, _ = p.store.UpsertInterface(ctx, g.tenantID, g.deviceID, target.InterfaceName, target.IfIndex, info.MAC, info.SpeedBps, info.Status)
+		}
+		if p.alerts != nil {
+			isWan := strings.Contains(strings.ToLower(target.InterfaceName), "wan") || strings.Contains(strings.ToLower(target.InterfaceName), "isp")
+			evKind := "link_down"
+			if isWan {
+				evKind = "wan_down"
+			}
+			alertKey := "iface|" + target.InterfaceID
+			if info.Status == "down" {
+				p.alerts.EvaluateHysteresis(ctx, g.tenantID, alertKey, g.deviceID, target.InterfaceName, evKind, "critical",
+					"Interfaz "+target.InterfaceName+" caída (operStatus DOWN)", 2)
+			} else if info.Status == "up" {
+				p.alerts.Resolve(ctx, g.tenantID, alertKey, g.deviceID, target.InterfaceName, evKind,
+					"Interfaz "+target.InterfaceName+" operativa nuevamente (UP)")
+			}
 		}
 		if info.Status == "up" || info.InOctets > 0 || info.OutOctets > 0 {
 			samples = append(samples,

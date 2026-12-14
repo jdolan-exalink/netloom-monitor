@@ -1,9 +1,13 @@
+import { useMemo } from 'react'
 import type { Edge } from '@xyflow/react'
 import { HardwareSvg } from './HardwareSvg'
+import { MiniHistoryChart, selectDeviceChart, useMetricsHistory3m } from './MiniHistoryChart'
+import { PopupCloseButton } from './PopupCloseButton'
 import { pickDeviceIcon } from '../flow/DeviceNode'
 import type { DeviceNodeData, LinkEdgeData } from '../flow/mapUtils'
 import { useT } from '../i18n'
-import { formatBps, formatPercent, relativeTime, statusLabel } from '../utils/format'
+import { formatBps, formatBpsCompact, formatPercent, relativeTime, statusLabel } from '../utils/format'
+import { signalTone } from './MapWifiDrawer'
 
 interface DeviceHoverCardProps {
   data: DeviceNodeData
@@ -11,6 +15,7 @@ interface DeviceHoverCardProps {
   nodeId: string
   x: number
   y: number
+  onClose?: () => void
 }
 
 function formatShortUptime(seconds?: number): string {
@@ -28,9 +33,9 @@ function formatShortUptime(seconds?: number): string {
  * Rendered at the viewport level (position: fixed) so React Flow transforms
  * and canvas overflow never clip it.
  */
-export function DeviceHoverCard({ data, edges, nodeId, x, y }: DeviceHoverCardProps) {
+export function DeviceHoverCard({ data, edges, nodeId, x, y, onClose }: DeviceHoverCardProps) {
   const t = useT()
-  const { device, metrics, monitors, security } = data
+  const { device, metrics, monitors, security, vpn, wifi } = data
   const iconName = pickDeviceIcon(device)
   const cpu = metrics.cpu_percent
   const mem = metrics.mem_percent
@@ -73,10 +78,13 @@ export function DeviceHoverCard({ data, edges, nodeId, x, y }: DeviceHoverCardPr
   const extraMonitors = Math.max(0, (monitors?.total ?? 0) - visibleMonitors.length)
 
   const vendorModel = [device.vendor, device.model].filter(Boolean).join(' · ')
+  const targets = useMemo(() => [{ deviceId: device.id }], [device.id])
+  const { series: historySeries, loading: historyLoading } = useMetricsHistory3m(targets)
+  const historyChart = useMemo(() => selectDeviceChart(historySeries, t), [historySeries, t])
 
   // Position smartly so the card never overflows viewport edges.
-  const cardWidth = 310
-  const estHeight = 290 + visibleMonitors.length * 18 + connectedLinks.length * 18
+  const cardWidth = 316
+  const estHeight = 375 + visibleMonitors.length * 18 + connectedLinks.length * 18
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800
 
@@ -110,6 +118,7 @@ export function DeviceHoverCard({ data, edges, nodeId, x, y }: DeviceHoverCardPr
           <span className={`dot status-${device.status}`} />
           {statusLabel(device.status)}
         </span>
+        {onClose ? <PopupCloseButton size="sm" onClick={onClose} /> : null}
       </div>
 
       <div className="dhc-kv-grid">
@@ -174,6 +183,102 @@ export function DeviceHoverCard({ data, edges, nodeId, x, y }: DeviceHoverCardPr
               />
             </div>
             <b className="mono">{formatPercent(mem)}</b>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="dhc-section">
+        <MiniHistoryChart
+          title={historyChart?.title ?? t('Histórico · 3m')}
+          lines={historyChart?.lines ?? []}
+          formatValue={historyChart?.formatValue ?? ((v) => String(Math.round(v)))}
+          fixedMax={historyChart?.fixedMax}
+          loading={historyLoading}
+        />
+      </div>
+
+      {wifi ? (
+        <div className="dhc-section">
+          <div className="dhc-section-head">
+            <span>
+              {t('Clientes WiFi')} ({wifi.controllerKind === 'unifi' ? 'UniFi' : 'Omada'})
+            </span>
+            <span className="dhc-wifi-summary mono">
+              <i className={`dot ${wifi.online ? 'status-up' : 'status-down'}`} aria-hidden="true" />
+              {wifi.clientsCount} {t('conectados')}
+            </span>
+          </div>
+          <div className="dhc-wifi-meta mono">
+            <span style={{ color: '#46cfa4' }}>↓ {formatBpsCompact(wifi.rxBps)}</span>
+            <span style={{ color: '#63aff7' }}>↑ {formatBpsCompact(wifi.txBps)}</span>
+            {wifi.channel2g ? <span>2.4G CH{wifi.channel2g}</span> : null}
+            {wifi.channel5g ? <span>5G CH{wifi.channel5g}</span> : null}
+          </div>
+          {wifi.ssids.length > 0 ? (
+            <div className="dhc-wifi-ssids">
+              {wifi.ssids.slice(0, 4).map((s) => (
+                <span key={s} className="wifi-band-pill">{s}</span>
+              ))}
+            </div>
+          ) : null}
+          {wifi.clients.length > 0 ? (
+            <div className="dhc-services" style={{ marginTop: 4 }}>
+              {wifi.clients.slice(0, 5).map((cl) => (
+                <div key={cl.mac} className="dhc-vpn-peer">
+                  <span className={`wifi-signal-dot tone-${signalTone(cl.rssi, cl.signal_pct)}`} />
+                  <span className="dhc-srv-name">{cl.name || cl.hostname || cl.ip || cl.mac}</span>
+                  <span className="dhc-srv-val mono">
+                    {cl.rssi ? `${cl.rssi}dBm` : cl.ip || ''}
+                    {cl.rx_bps + cl.tx_bps > 0 ? ` · ${formatBpsCompact(cl.rx_bps + cl.tx_bps)}` : ''}
+                  </span>
+                </div>
+              ))}
+              {wifi.clients.length > 5 ? (
+                <div className="dhc-more">
+                  +{wifi.clients.length - 5} {t('clientes WiFi más · clic en el AP para ver todos')}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {vpn && vpn.services.length > 0 ? (
+        <div className="dhc-section">
+          <div className="dhc-section-head">
+            <span>{t('VPN activa')}</span>
+            <span className={`dhc-vpn-summary${vpn.hasError ? ' is-bad' : ''}`}>
+              <i className="dot status-vpn" aria-hidden="true" />
+              {t('{o}/{n} en línea', { o: vpn.online, n: vpn.total })}
+            </span>
+          </div>
+          <div className="dhc-services">
+            {vpn.services.map((svc) => {
+              const onlinePeers = (svc.peers ?? []).filter((p) => p.online)
+              return (
+                <div key={svc.id} className="dhc-vpn-block">
+                  <div className="dhc-srv-row">
+                    <span className={`dot status-${svc.last_status === 'ok' ? 'up' : svc.last_status === 'error' ? 'down' : 'unknown'}`} />
+                    <span className="dhc-srv-name">{svc.name}</span>
+                    <span className="dhc-srv-val mono">
+                      {svc.peers_online}/{svc.peers_total}
+                    </span>
+                  </div>
+                  {onlinePeers.slice(0, 5).map((peer) => (
+                    <div key={peer.id} className="dhc-vpn-peer">
+                      <span className="dot status-up" />
+                      <span className="dhc-srv-name">{peer.name || peer.user || peer.ip}</span>
+                      <span className="dhc-srv-val mono">{peer.ip || ''}</span>
+                    </div>
+                  ))}
+                  {onlinePeers.length > 5 ? (
+                    <div className="dhc-more">
+                      +{onlinePeers.length - 5} {t('usuarios en línea más')}
+                    </div>
+                  ) : null}
+                </div>
+              )
+            })}
           </div>
         </div>
       ) : null}

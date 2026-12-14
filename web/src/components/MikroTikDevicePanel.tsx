@@ -11,7 +11,7 @@ import { useT } from '../i18n'
 import { EmptyState } from './Indicators'
 import { Icon } from './Icons'
 
-type SubTab = 'interfaces' | 'addresses' | 'neighbors' | 'dhcp' | 'routes' | 'vpn' | 'logs'
+type SubTab = 'interfaces' | 'addresses' | 'neighbors' | 'dhcp' | 'routes' | 'queues' | 'vpn' | 'logs'
 
 interface Props {
   device: Device
@@ -455,8 +455,19 @@ export function MikroTikDevicePanel({ device, onSynced }: Props) {
               </div>
             </div>
 
-            {live.health.length > 0 ? (
+            {live.health.length > 0 || live.conntrack ? (
               <div className="mk-health-strip">
+                {live.conntrack ? (
+                  <span className="mk-health-chip mono">
+                    <span>Conntrack:</span>
+                    <b>
+                      {live.conntrack.total_entries.toLocaleString('es-AR')}
+                      {live.conntrack.max_entries > 0
+                        ? ` / ${live.conntrack.max_entries.toLocaleString('es-AR')}`
+                        : ''}
+                    </b>
+                  </span>
+                ) : null}
                 {live.health.map((h) => (
                   <span key={h.name} className="mk-health-chip mono">
                     <span>{h.name}:</span>
@@ -478,6 +489,7 @@ export function MikroTikDevicePanel({ device, onSynced }: Props) {
                 ['neighbors', `${t('Vecinos')} (${live.neighbors.length})`],
                 ['dhcp', `DHCP/ARP (${live.dhcp_leases.length + live.arp.length})`],
                 ['routes', `${t('Rutas')} (${live.routes.length})`],
+                ['queues', `${t('Colas')} (${(live.queues ?? []).length})`],
                 ['vpn', `VPN (${vpnTotal})`],
                 ['logs', `Firewall/Logs (${live.logs.length})`],
               ] as Array<[SubTab, string]>
@@ -543,6 +555,45 @@ export function MikroTikDevicePanel({ device, onSynced }: Props) {
                 </tbody>
               </table>
             </div>
+          ) : null}
+
+          {subTab === 'queues' ? (
+            (live.queues ?? []).length === 0 ? (
+              <EmptyState title={t('Sin colas simples')}>
+                {t('No hay Simple Queues configuradas en /queue/simple.')}
+              </EmptyState>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table compact">
+                  <thead>
+                    <tr>
+                      <th>{t('Nombre')}</th>
+                      <th>{t('Objetivo')}</th>
+                      <th>{t('Límite máx.')}</th>
+                      <th>{t('Tasa actual')}</th>
+                      <th>{t('Estado')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(live.queues ?? []).map((q) => (
+                      <tr key={q.id || q.name}>
+                        <td>
+                          <strong>{q.name}</strong>
+                          {q.comment ? <small>{q.comment}</small> : null}
+                        </td>
+                        <td className="mono">{q.target || '—'}</td>
+                        <td className="mono">{q.max_limit || '∞'}</td>
+                        <td className="mono">{q.rate || '0/0'}</td>
+                        <td>
+                          <span className={`dot status-${q.disabled ? 'unknown' : 'up'}`} />{' '}
+                          {q.disabled ? t('Deshab.') : t('Activa')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
           ) : null}
 
           {subTab === 'addresses' ? (

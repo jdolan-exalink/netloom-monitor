@@ -72,6 +72,43 @@ func (s *Store) EnrollAgent(ctx context.Context, token, name, version string) (*
 	return &EnrollResult{AgentID: agentID, Secret: secret, Name: agentName}, nil
 }
 
+// ReenrollBootstrapAgent rotates or creates an agent entry by name for a
+// caller that presented the server's configured AGENT_ENROLL_TOKEN. This keeps
+// bundled Docker/systemd agents self-healing if their local state volume resets.
+func (s *Store) ReenrollBootstrapAgent(ctx context.Context, name, version string) (*EnrollResult, error) {
+	if name == "" {
+		name = "agent-datacenter"
+	}
+	secret, err := NewToken(32)
+	if err != nil {
+		return nil, err
+	}
+	var agentID, agentName string
+	err = s.Pool.QueryRow(ctx, `
+		update agents set token_hash=$1, status='online', version=$2, last_seen_at=now()
+		where name=$3
+		returning id::text, name`, HashToken(secret), version, name).Scan(&agentID, &agentName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var tenantID, siteID string
+		if err := s.Pool.QueryRow(ctx, `
+			select t.id::text, s.id::text
+			from tenants t
+			join sites s on s.tenant_id = t.id
+			order by t.created_at asc, s.created_at asc
+			limit 1`).Scan(&tenantID, &siteID); err != nil {
+			return nil, ErrNotFound
+		}
+		err = s.Pool.QueryRow(ctx, `
+			insert into agents(tenant_id, site_id, name, token_hash, status, version, last_seen_at)
+			values($1::uuid, $2::uuid, $3, $4, 'online', $5, now())
+			returning id::text, name`, tenantID, siteID, name, HashToken(secret), version).Scan(&agentID, &agentName)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &EnrollResult{AgentID: agentID, Secret: secret, Name: agentName}, nil
+}
+
 type AgentIdentity struct {
 	ID       string
 	TenantID string

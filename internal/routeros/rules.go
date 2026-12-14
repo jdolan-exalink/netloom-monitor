@@ -83,7 +83,11 @@ func disabled(rule map[string]any) string {
 // enough, are the operator's scan rules logging with the expected prefix, and
 // does any scan detection exist at all. Nothing is written.
 func Audit(ctx context.Context, c *Client) *Report {
-	report := &Report{Reachable: false}
+	report := &Report{
+		Reachable:       false,
+		Checks:          []Check{},
+		ProposedChanges: []Change{},
+	}
 	resource, err := c.Resource(ctx)
 	if err != nil {
 		report.Error = manualOrAuthHint(err)
@@ -185,17 +189,21 @@ func Audit(ctx context.Context, c *Client) *Report {
 	})
 
 	// 4) Detection exists at all: either the operator's SCAN rules or a PSD
-	//    rule (created by us or by them) feeding the address-list.
+	//    rule (in /ip/firewall/filter or legacy /ip/firewall/raw) feeding the address-list.
 	rawRules, err := c.Get(ctx, "/ip/firewall/raw")
 	if err != nil {
 		rawRules = nil
 	}
-	detectionOK := scanTotal > 0 || psdRuleExists(rawRules)
+	psdInFilter := psdRuleExists(filters)
+	psdInRaw := psdRuleExists(rawRules)
+	detectionOK := scanTotal > 0 || psdInFilter || psdInRaw
 	detectionDetail := "detección presente"
 	switch {
 	case detectionOK && scanTotal > 0:
 		detectionDetail = "detección por reglas ^SCAN:"
-	case detectionOK:
+	case psdInFilter:
+		detectionDetail = "detección PSD en /ip/firewall/filter"
+	case psdInRaw:
 		detectionDetail = "detección PSD en /ip/firewall/raw"
 	default:
 		detectionDetail = "sin detección de escaneos: se creará la regla PSD de MonitorLoom (solo log + address-list, sin bloqueos)"
@@ -295,12 +303,13 @@ func Apply(ctx context.Context, c *Client) ([]Change, error) {
 		applied = append(applied, Change{ID: CheckScanRules, Description: changeDescription(CheckScanRules)})
 	}
 
-	// Create the PSD detection rule when nothing exists.
+	// Create the PSD detection rule in /ip/firewall/filter (RouterOS 7 requires
+	// filter — not raw — for the stateful psd matcher, and PUT to create).
 	if check := findCheck(report, CheckDetection); check != nil && !check.OK {
-		created, err := c.Post(ctx, "/ip/firewall/raw", map[string]any{
-			"chain":                "prerouting",
+		created, err := c.Put(ctx, "/ip/firewall/filter", map[string]any{
+			"chain":                "input",
 			"protocol":             "tcp",
-			"psd":                  "10,30s,4000,2000",
+			"psd":                  "21,3s,3,1",
 			"action":               "add-src-to-address-list",
 			"address-list":         "port_scanners",
 			"address-list-timeout": "1h",

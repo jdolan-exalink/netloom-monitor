@@ -38,6 +38,28 @@ export function formatNumber(value: number | undefined | null): string {
   return new Intl.NumberFormat('es-AR').format(value)
 }
 
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+
+/** Human readable byte count: 1536 → "1.5 KB". */
+export function formatBytes(bytes: number | undefined | null): string {
+  if (bytes === undefined || bytes === null || !Number.isFinite(bytes)) return '—'
+  const sign = bytes < 0 ? '-' : ''
+  let value = Math.abs(bytes)
+  let unit = 0
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024
+    unit++
+  }
+  const digits = unit === 0 ? 0 : value >= 100 ? 0 : value >= 10 ? 1 : 2
+  return `${sign}${value.toFixed(digits)} ${BYTE_UNITS[unit]}`
+}
+
+/** Byte delta over an elapsed window, e.g. 4096 in 60s → "68.3 B/s". */
+export function formatBytesRate(bytes: number | undefined | null, seconds: number): string {
+  if (!bytes || !Number.isFinite(bytes) || seconds <= 0) return '0 B/s'
+  return `${formatBytes(bytes / seconds)}/s`
+}
+
 export function relativeTime(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return tr('sin datos')
   const then = new Date(iso).getTime()
@@ -124,6 +146,7 @@ export function isSimulated(source: string | undefined | null): boolean {
 export function sourceLabel(source: string | undefined | null): string {
   if (!source) return tr('DESCONOCIDO')
   if (isSimulated(source)) return tr('SIMULADO')
+  if (source === 'snmp_live') return 'SNMP 1s'
   if (source.startsWith('agent')) return tr('AGENTE')
   return source.toUpperCase()
 }

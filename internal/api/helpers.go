@@ -117,8 +117,8 @@ func parseMinutes(r *http.Request, fallback int) int {
 	if err != nil || n < 1 {
 		return fallback
 	}
-	if n > 1440 {
-		return 1440
+	if n > 43200 {
+		return 43200
 	}
 	return n
 }

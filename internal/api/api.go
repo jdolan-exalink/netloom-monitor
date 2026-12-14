@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/monitorloom/monitorloom/internal/alerts"
 	"github.com/monitorloom/monitorloom/internal/auth"
 	"github.com/monitorloom/monitorloom/internal/config"
 	credcrypto "github.com/monitorloom/monitorloom/internal/crypto"
@@ -22,12 +23,23 @@ type API struct {
 	issuer  *auth.Issuer
 	hub     *realtime.Hub
 	monitor *monitoring.Service
+	alerts  *alerts.Engine
 	sealer  *credcrypto.Sealer
 	log     *slog.Logger
 
 	loginLimiter *limiter
 	ticketsMu    sync.Mutex
 	tickets      map[string]wsTicket
+
+	wanLive *wanLiveSampler
+
+	dashCacheMu sync.Mutex
+	dashCache   map[string]dashCacheEntry
+}
+
+type dashCacheEntry struct {
+	data      *store.Dashboard
+	expiresAt time.Time
 }
 
 type wsTicket struct {
@@ -52,7 +64,14 @@ func New(cfg config.Config, st *store.Store, issuer *auth.Issuer, hub *realtime.
 		cfg: cfg, store: st, issuer: issuer, hub: hub, monitor: monitor, sealer: sealer, log: log,
 		loginLimiter: newLimiter(10, time.Minute),
 		tickets:      map[string]wsTicket{},
+		wanLive:      newWanLiveSampler(cfg.DefaultSNMPCommunity),
+		dashCache:    map[string]dashCacheEntry{},
 	}
+}
+
+// SetAlertEngine wires the alert evaluation engine into API pollers (e.g. VPN).
+func (a *API) SetAlertEngine(engine *alerts.Engine) {
+	a.alerts = engine
 }
 
 func (a *API) Router() http.Handler {
@@ -97,6 +116,8 @@ func (a *API) Router() http.Handler {
 			r.Patch("/me", a.updateMe)
 			r.Get("/sites", a.sites)
 			r.Get("/dashboard", a.dashboard)
+			r.Get("/reports/sla", a.slaReport)
+			r.Get("/system/health", a.systemHealth)
 			r.Post("/ws/ticket", a.wsTicket)
 
 			r.Get("/devices", a.listDevices)
@@ -114,6 +135,8 @@ func (a *API) Router() http.Handler {
 			r.Get("/maps/{mapID}", a.getMap)
 			r.Get("/maps/{mapID}/snapshot", a.mapSnapshot)
 			r.Get("/maps/{mapID}/suggest-links", a.suggestMapLinks)
+			r.Get("/maps/{mapID}/wan/live", a.mapWanLive)
+			r.Get("/maps/{mapID}/links/live", a.mapLinksLive)
 
 			r.Get("/security/events", a.listSecurityEvents)
 			r.Get("/security/summary", a.securitySummary)
@@ -121,6 +144,11 @@ func (a *API) Router() http.Handler {
 			r.Get("/security/blocks", a.securityBlocks)
 
 			r.Get("/events", a.listEvents)
+			r.Get("/syslog", a.listSyslogMessages)
+			r.Get("/maintenance", a.listMaintenanceWindows)
+			r.Get("/config-backups", a.listConfigBackups)
+			r.Get("/config-backups/{backupID}", a.getConfigBackup)
+			r.Get("/reports/schedules", a.listReportSchedules)
 			r.Get("/monitors", a.listMonitors)
 			r.Get("/notifications", a.listNotifications)
 			r.Get("/notifications/channels", a.listNotificationChannels)
@@ -128,6 +156,16 @@ func (a *API) Router() http.Handler {
 			r.Get("/templates", a.listTemplates)
 			r.Get("/agents", a.listAgents)
 			r.Get("/tunnels", a.listTunnels)
+
+			// Servicios VPN multi-proveedor (NetBird, NetLoom 2.0,
+			// WireGuard en MikroTik y OPNsense) con usuarios en línea.
+			r.Get("/vpn/services", a.listVPNServices)
+			r.Get("/vpn/services/{serviceID}", a.getVPNService)
+			r.Get("/vpn/services/{serviceID}/traffic", a.vpnServiceTraffic)
+
+			// Controladores WiFi (Ubiquiti UniFi y TP-Link Omada): APs y clientes conectados.
+			r.Get("/wifi/controllers", a.listWiFiControllers)
+			r.Get("/wifi/controllers/{controllerID}", a.getWiFiController)
 
 			// Write: technician and above create or change inventory and maps.
 			r.Group(func(r chi.Router) {
@@ -155,6 +193,21 @@ func (a *API) Router() http.Handler {
 				r.Post("/devices/{deviceID}/proxmox/discover-switch-ports", a.discoverProxmoxSwitchPorts)
 				r.Post("/devices/{deviceID}/proxmox/bind-uplink", a.bindProxmoxUplink)
 
+				// Servicios VPN: crear/probar/borrar sin exponer secretos.
+				r.Post("/vpn/check", a.vpnCheck)
+				r.Post("/vpn/discover", a.vpnDiscover)
+				r.Post("/vpn/services", a.createVPNService)
+				r.Put("/vpn/services/{serviceID}", a.updateVPNService)
+				r.Delete("/vpn/services/{serviceID}", a.deleteVPNService)
+				r.Post("/vpn/services/{serviceID}/refresh", a.refreshVPNService)
+
+				// Controladores WiFi (UniFi / Omada): crear/probar/actualizar/borrar.
+				r.Post("/wifi/check", a.wifiCheck)
+				r.Post("/wifi/controllers", a.createWiFiController)
+				r.Put("/wifi/controllers/{controllerID}", a.updateWiFiController)
+				r.Delete("/wifi/controllers/{controllerID}", a.deleteWiFiController)
+				r.Post("/wifi/controllers/{controllerID}/refresh", a.refreshWiFiController)
+
 				r.Post("/maps", a.createMap)
 				r.Patch("/maps/{mapID}", a.patchMap)
 				r.Delete("/maps/{mapID}", a.deleteMap)
@@ -175,6 +228,15 @@ func (a *API) Router() http.Handler {
 
 				r.Post("/discovery/scan", a.discoveryScan)
 				r.Post("/discovery/apply", a.discoveryApply)
+
+				// Enterprise ops: maintenance windows, syslog tests, config backups, scheduled reports.
+				r.Post("/maintenance", a.createMaintenanceWindow)
+				r.Delete("/maintenance/{windowID}", a.deleteMaintenanceWindow)
+				r.Post("/syslog/test", a.testSyslogMessage)
+				r.Post("/config-backups/run", a.runConfigBackupsNow)
+				r.Post("/reports/schedules", a.createReportSchedule)
+				r.Delete("/reports/schedules/{scheduleID}", a.deleteReportSchedule)
+				r.Post("/reports/schedules/{scheduleID}/send-now", a.sendReportScheduleNow)
 			})
 
 			// Manage: tenant_admin and above handle users, credentials and
@@ -199,6 +261,8 @@ func (a *API) Router() http.Handler {
 				r.Delete("/alerts/rules/{ruleID}", a.deleteAlertRule)
 
 				r.Get("/audit-log", a.auditLog)
+				r.Get("/system/backup", a.exportBackup)
+				r.Post("/system/reconcile-interfaces", a.reconcileInterfaces)
 
 				// Setup wizard steps that write to the MikroTik or store
 				// its monitoring credential.

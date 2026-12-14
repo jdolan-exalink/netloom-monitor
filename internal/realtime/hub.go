@@ -36,6 +36,13 @@ func NewHub(log *slog.Logger) *Hub {
 
 func (h *Hub) NextSeq() uint64 { return h.seq.Add(1) }
 
+// ClientCount reports the number of active browser WebSocket connections.
+func (h *Hub) ClientCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.clients)
+}
+
 type Client struct {
 	hub      *Hub
 	conn     *websocket.Conn
@@ -116,6 +123,11 @@ func (h *Hub) Broadcast(tenantID, mapID, msgType string, data any) Message {
 		select {
 		case c.send <- raw:
 		default:
+			// Drop transient metric samples if a browser tab momentarily lags
+			// instead of killing the WebSocket connection every poll cycle.
+			if msgType == "metric.sample" {
+				continue
+			}
 			h.unregister(c)
 			_ = c.conn.Close()
 		}
@@ -149,7 +161,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, tenantID string, all
 	if err != nil {
 		return
 	}
-	c := &Client{hub: h, conn: conn, send: make(chan []byte, 64), tenantID: tenantID}
+	c := &Client{hub: h, conn: conn, send: make(chan []byte, 512), tenantID: tenantID}
 	h.register(c)
 	defer func() {
 		h.unregister(c)

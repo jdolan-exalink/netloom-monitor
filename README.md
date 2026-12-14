@@ -1,62 +1,142 @@
-# NetLoom Monitor
+# Netloom Monitor
 
-**Version:** `0.0.1`
+**Versión actual:** `v0.1.0` · **Repositorio:** <https://github.com/jdolan-exalink/netloom-monitor>
 
-**NetLoom Monitor** is an interactive, real-time NOC network monitoring, topology mapping, virtualization, and security operations platform built with Go, PostgreSQL, and React Flow. Designed to rival enterprise NOC suites while remaining lightweight, fast to deploy via Docker Compose, and 100% live (zero mock data).
+**Netloom Monitor** es una plataforma NOC self-hosted en tiempo real para monitoreo de infraestructura, mapas de topología interactivos, virtualización Proxmox VE, redes WiFi (UniFi / Omada), VPNs multi-proveedor y seguridad perimetral — liviana, sin datos simulados y lista para desplegar en minutos con Docker Compose.
 
-## Key Features
+---
 
-- **Interactive Topology & GIS Maps**
-  - High-contrast NOC canvas with 3D metallic hardware illustrations (MikroTik, Routers, Switches, Firewalls, Access Points, Radios, Proxmox VE, VMs, LXC, Servers, NAS, Databases, Windows/Linux/Mac workstations, Printers, IP Cameras, VoIP, UPS, Cloud/ISP).
-  - Compact aligned bandwidth gauges along links with anti-overlap staggering and rich viewport-level hover cards for devices and links.
-  - **One-Click Hierarchical Auto-Organizer** with guaranteed zero-overlap bounding-box separation (`Top-Down`, `Left-Right`, `Separate Overlapping Only`, `Radial`, `Force`, `Role Grid`).
-  - **Per-Device Branch Compacting** (`+N` UniFi-style clusters): double-click any Proxmox host, switch, or AP to compact/expand its branch cleanly without accidental zoom.
-  - **Intuitive Linking + MAC Switch-Port Discovery**: `Ctrl+Click` / `Shift+Click` two devices → **Enlazar (2)**, guided 2-step **+ Enlace** mode, or handle drag, with automatic MAC-based switch port discovery (`MikroTik FDB` + `SNMP Q-BRIDGE/BRIDGE MIB`) displayed on device cards, tooltips, and the inspector.
-  - Nested submaps with live SVG portal previews, 4-tier semantic zoom LOD, Topology Spotlight, Blast Radius failure simulator, X-Ray Subnet/Heatmap overlays, Time Machine snapshots, and MNDP/LLDP link suggestions.
-- **Proxmox VE Cluster Support**
-  - Per-host API Token (`PVEAPIToken`) or username/password auth stored encrypted (AES-256-GCM).
-  - Cluster & quorum detection (`/cluster/status`), strict per-node VM/LXC ownership (automatic stale/migrated link cleanup), live CPU/RAM/Uptime and per-VM/LXC RX/TX network traffic continuously polled in the background and shown on map links.
-  - Bridge slave monitoring suppression with underlying physical link-down propagation directly onto the parent bridge (`vmbr0`).
-- **Multi-Vendor Telemetry & Integrations**
-  - Real active monitor scheduler (`ICMP`, `TCP`, `HTTP/HTTPS`, `DNS`, `TLS`, `SNMP`) + 64-bit `ifXTable` SNMP link traffic poller + inline monitor editing and live device rescan.
-  - Per-device **MikroTik RouterOS 7** REST live inspector (system, health, interfaces, IPs, routes, neighbors, ARP, DHCP, IPsec, WireGuard, PPP, firewall, logs).
-  - **The Dude (`dude.db`)** full importer (devices, networks, links, monitors, coordinates) and CIDR auto-discovery.
-  - **Security & RBAC**: OPNsense/AttackMap event feed, multi-tenant role matrix (`super_admin`, `tenant_admin`, `noc_operator`, `technician`, `viewer`, `kiosk`), encrypted credential vault, and audit trail.
+## Instalación rápida en Linux (1 línea vía `curl`)
 
-## Stack
+Compatible con **Ubuntu, Debian, Rocky Linux y AlmaLinux** (instala Docker Engine + Compose automáticamente si faltan, clona en `/opt/netloom-monitor`, genera claves criptográficas aleatorias en `.env` con permisos `0600`, configura backups diarios de PostgreSQL e instala el comando `netloom-monitor`):
 
-| Layer | Technology |
-| --- | --- |
-| Core API & Pollers | Go 1.25, chi, pgx |
-| Database | PostgreSQL 16 (embedded SQL migrations) |
-| Frontend | React 19, TypeScript, Vite, React Flow 12 (`@xyflow/react`) |
-| Realtime | WebSocket with one-time tickets |
-| Agent | Go, versioned JSON protocol, ACK, durable spool |
-| Security Worker | Python 3.12 (MikroTik / OPNsense AttackMap adapter) |
-| Deployment | Docker Compose + nginx |
-
-## Quick Start (Docker Compose)
+### Instalación estándar (HTTP en puerto `3000`)
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/jdolan-exalink/netloom-monitor/main/install.sh | sudo bash
+```
+
+### Instalación con HTTPS automático (Caddy + Let's Encrypt en puertos `80` / `443`)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jdolan-exalink/netloom-monitor/main/install.sh | sudo bash -s -- \
+  --domain noc.tu-dominio.com
+```
+
+### Instalación en LAN privada con HTTPS autofirmado
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jdolan-exalink/netloom-monitor/main/install.sh | sudo bash -s -- \
+  --domain monitor.local --tls-internal
+```
+
+### Opciones del instalador
+
+```bash
+# Instalar una versión exacta (tag) y puerto personalizado
+curl -fsSL https://raw.githubusercontent.com/jdolan-exalink/netloom-monitor/v0.1.0/install.sh | sudo bash -s -- \
+  --branch v0.1.0 \
+  --port 8081 \
+  --dir /opt/netloom-monitor
+```
+
+| Opción | Descripción | Default |
+| --- | --- | --- |
+| `--branch` / `--tag` | Rama o tag a instalar (ej. `main`, `v0.1.0`) | `main` |
+| `--dir` | Directorio de instalación | `/opt/netloom-monitor` |
+| `--port` | Puerto HTTP web (modo sin HTTPS) | `3000` |
+| `--domain` | Activa reverse proxy HTTPS con Caddy (`80`/`443`) | *(desactivado)* |
+| `--tls-internal` | Certificado interno autofirmado para redes LAN | *(Let's Encrypt)* |
+| `--no-backup-cron` | Omite el cron diario de backup PostgreSQL | *(activado 03:30)* |
+| `--update` | Actualiza preservando `.env` y base de datos | — |
+| `--uninstall` | Detiene contenedores y quita el CLI (conserva datos) | — |
+
+---
+
+## Primer acceso y administración (`netloom-monitor` CLI)
+
+1. Abrí **`http://<IP-DEL-SERVIDOR>:3000/setup`** (o `https://<TU-DOMINIO>/setup`) para crear la primera cuenta administradora.
+2. Usá el comando global `netloom-monitor` instalado en `/usr/local/bin/netloom-monitor`:
+
+```bash
+netloom-monitor status      # Estado de todos los contenedores
+netloom-monitor logs        # Logs en vivo del Core API (o: netloom-monitor logs attackmap)
+netloom-monitor update      # Actualiza a la última versión preservando .env y PostgreSQL
+netloom-monitor backup      # Ejecuta un backup comprimido de PostgreSQL en /var/backups/monitorloom
+netloom-monitor restart     # Reinicia los servicios
+netloom-monitor stop        # Detiene el stack
+netloom-monitor start       # Inicia el stack
+```
+
+---
+
+## Puertos de red utilizados
+
+| Puerto | Protocolo | Uso |
+| --- | --- | --- |
+| `3000` (o `80`/`443` con `--domain`) | TCP | Interfaz Web y Proxy API/WebSocket |
+| `8080` | TCP | Core API directa (`/healthz`, `/api/v1/*`) *(cerrado al exterior en modo `--domain`)* |
+| `5514` | UDP | Receptor centralizado **Syslog** (RFC3164 / RFC5424) |
+| `5162` | UDP | Receptor centralizado **SNMP Traps** (v1 / v2c) |
+| `127.0.0.1:5432` | TCP | PostgreSQL 16 (solo loopback local) |
+
+---
+
+## Instalación manual (Docker Compose)
+
+```bash
+git clone https://github.com/jdolan-exalink/netloom-monitor.git
+cd netloom-monitor
 cp .env.example .env
+# Generá claves seguras en .env:
+#   openssl rand -hex 32     -> JWT_SECRET
+#   openssl rand -base64 32  -> CREDENTIAL_ENCRYPTION_KEY
 docker compose up -d --build
 ```
 
-- **Web UI**: <http://localhost:3000>
-- **Core API**: <http://localhost:8080/healthz>
-- **Default dev login**: `admin` / `admin123` (change immediately in **Configuración → Mi cuenta**, or clear `BOOTSTRAP_ADMIN_*` in `.env` to use the interactive `/setup` wizard).
+> **ICMP Ping real**: `docker-compose.yml` otorga `CAP_NET_RAW` a `core` y `agent` para ejecutar probes ICMP y traceroute reales bajo usuario no-root.
 
-> **ICMP Ping**: `docker-compose.yml` grants `CAP_NET_RAW` to `core` and `agent` so real ICMP ping & traceroute probes run cleanly under the non-root `monitorloom` container user.
+---
 
-## Development & Tests
+## Funcionalidades principales (`v0.1.0`)
+
+- **Mapas de topología interactivos y GIS**:
+  - Lienzo React Flow 12 con ilustraciones 3D de hardware, carteles de tráfico siempre horizontales con anti-colisión inteligente, compactación circular por rama (`N`), submapas anidados, Spotlight, Blast Radius, X-Ray por subred/heatmap, Time Machine, figuras/imágenes de fondo y organizador automático.
+  - Widgets en tiempo real (1 s) de **WAN multi-ISP** (histogramas 5 m / 1 h / 24 h, GB transferidos) y **VPN** integrados en Mapa y Dashboard.
+- **Controladores WiFi (Ubiquiti UniFi y TP-Link Omada)**:
+  - Soporta UniFi Network Server (`:8443`), UniFi OS / UDM (`:443`) y Omada Software / OC200 / OC300 (`:8043`).
+  - Emparejamiento automático de APs en el mapa con insignia de clientes conectados, detalle al pasar el cursor y modal completo con SSID, VLAN, banda (`2.4 / 5 / 6 GHz`), canal, señal dBm/%, tiempo conectado y tráfico vivo + acumulado por cliente.
+- **VPN Multi-Proveedor**:
+  - **NetBird**, **NetLoom 2.0**, **MikroTik WireGuard** y **OPNsense WireGuard** con usuarios en línea, duración de sesión, tráfico por cliente e historial de 30 días.
+- **Proxmox VE, MikroTik RouterOS 7 y The Dude**:
+  - Polling real de clusters Proxmox VE (CPU/RAM/VMs/LXCs/puertos de switch), inspector en vivo de MikroTik RouterOS 7 REST (interfaces, ARP, DHCP, queues, conntrack, firewall, logs, IPsec, WireGuard), importador completo de `dude.db` y AttackMap de seguridad.
+- **Operación NOC Enterprise**:
+  - **Ventanas de mantenimiento** (silenciamiento de alertas global o por equipo en 1 clic).
+  - **Syslog (UDP 5514) y SNMP Traps (UDP 5162)** en tiempo real por WebSocket.
+  - **Backups automáticos de configuración de red (estilo Oxidized)** con detección SHA-256, diff visual línea por línea y descarga `.rsc`.
+  - **Modo TV / Kiosco NOC (`/kiosk`)** rotativo a pantalla completa (Dashboard → Mapa → Seguridad).
+  - **Reportes SLA programados** (diario/semanal/mensual por Telegram, Email SMTP o Webhook + exportación CSV/PDF).
+  - **6 temas estilo NetLoom 2.0** (*NetLoom Dark*, *OLED Midnight*, *Emerald NOC*, *Nordic Slate*, *Amber Ops*, *NetLoom Light*).
+
+---
+
+## Esquema de versiones
+
+- `0.1.x` — Correcciones, mejoras visuales y ajustes menores.
+- `0.x.0` — Nuevas integraciones y funcionalidades mayores.
+- `1.0.0` — Primera versión estable de producto completo.
+
+---
+
+## Desarrollo y pruebas
 
 ```bash
-# Backend (Go)
+# Backend (Go 1.25)
 go vet ./...
-go test -count=1 ./internal/... ./agent/... ./cmd/...
+go test -count=1 ./internal/... ./cmd/...
 go build ./...
 
-# Frontend (React + Vitest)
+# Frontend (React 19 + TypeScript + Vitest)
 cd web
 npm ci
 npm run typecheck
@@ -64,4 +144,4 @@ npm test -- --run
 npm run build
 ```
 
-See [CHANGELOG.md](CHANGELOG.md) for the full `v0.0.1` release notes and [PRD.md](PRD.md) for architecture details.
+Ver [CHANGELOG.md](file:///root/MonitorLoom/CHANGELOG.md) para el detalle completo de cambios.

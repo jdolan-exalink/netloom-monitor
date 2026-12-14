@@ -26,6 +26,8 @@ type Engine struct {
 
 	mu       sync.Mutex
 	cooldown map[string]time.Time
+	streaks  map[string]int
+	active   map[string]bool
 }
 
 func NewEngine(st *store.Store, log *slog.Logger) *Engine {
@@ -34,11 +36,55 @@ func NewEngine(st *store.Store, log *slog.Logger) *Engine {
 		log:      log,
 		client:   &http.Client{Timeout: 8 * time.Second},
 		cooldown: map[string]time.Time{},
+		streaks:  map[string]int{},
+		active:   map[string]bool{},
 	}
+}
+
+// EvaluateHysteresis requires minConsecutive consecutive failures for a key
+// before dispatching an alert, preventing flapping on brief micro-spikes.
+func (e *Engine) EvaluateHysteresis(ctx context.Context, tenantID, key, deviceID, deviceName, eventKind, severity, message string, minConsecutive int) {
+	if minConsecutive < 1 {
+		minConsecutive = 1
+	}
+	e.mu.Lock()
+	e.streaks[key]++
+	count := e.streaks[key]
+	if count >= minConsecutive {
+		e.active[key] = true
+	}
+	e.mu.Unlock()
+	if count < minConsecutive {
+		return
+	}
+	e.Evaluate(ctx, tenantID, deviceID, deviceName, eventKind, severity, message)
+}
+
+// Resolve clears any active hysteresis state for key and, if an alert had
+// previously fired for it, dispatches a recovery notification.
+func (e *Engine) Resolve(ctx context.Context, tenantID, key, deviceID, deviceName, eventKind, message string) {
+	e.mu.Lock()
+	wasActive := e.active[key]
+	delete(e.streaks, key)
+	delete(e.active, key)
+	e.mu.Unlock()
+	if !wasActive {
+		return
+	}
+	e.Evaluate(ctx, tenantID, deviceID, deviceName, eventKind, "resolved", "[RECUPERADO] "+message)
 }
 
 // Evaluate checks enabled alert rules for the tenant and dispatches matching channels.
 func (e *Engine) Evaluate(ctx context.Context, tenantID, deviceID, deviceName, eventKind, severity, message string) {
+	now := time.Now().UTC()
+	if severity != "resolved" {
+		if silenced, winName := e.store.IsUnderMaintenance(ctx, tenantID, deviceID, now); silenced {
+			if e.log != nil {
+				e.log.Info("alert suppressed by maintenance window", "window", winName, "device", deviceName, "event", eventKind)
+			}
+			return
+		}
+	}
 	rules, err := e.store.AlertRules(ctx, tenantID)
 	if err != nil || len(rules) == 0 {
 		return
@@ -53,7 +99,6 @@ func (e *Engine) Evaluate(ctx context.Context, tenantID, deviceID, deviceName, e
 			chanByID[c.ID] = c
 		}
 	}
-	now := time.Now().UTC()
 	for _, rule := range rules {
 		if !rule.Enabled {
 			continue
@@ -65,14 +110,14 @@ func (e *Engine) Evaluate(ctx context.Context, tenantID, deviceID, deviceName, e
 		if cond.Event != "" && cond.Event != "any" && cond.Event != eventKind {
 			continue
 		}
-		cdKey := rule.ID + "|" + deviceID
+		cdKey := rule.ID + "|" + deviceID + "|" + severity
 		e.mu.Lock()
 		last, seen := e.cooldown[cdKey]
 		cd := time.Duration(rule.CooldownSeconds) * time.Second
 		if cd <= 0 {
 			cd = 5 * time.Minute
 		}
-		if seen && now.Sub(last) < cd {
+		if severity != "resolved" && seen && now.Sub(last) < cd {
 			e.mu.Unlock()
 			continue
 		}

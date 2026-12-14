@@ -464,20 +464,42 @@ func (s *Store) Interface(ctx context.Context, tenantID, id string) (*model.Inte
 }
 
 func (s *Store) MetricSeries(ctx context.Context, tenantID, deviceID, interfaceID string, minutes int) ([]model.MetricSeries, error) {
-	if minutes <= 0 || minutes > 24*60 {
+	if minutes <= 0 || minutes > 30*24*60 {
 		minutes = 30
 	}
-	query := `
-		select coalesce(interface_id::text,''), metric, unit, source, recorded_at, value
-		from metric_samples
-		where tenant_id=$1::uuid and device_id=$2::uuid
-		  and recorded_at > now() - make_interval(mins => $3)`
 	args := []any{tenantID, deviceID, minutes}
+	ifaceFilter := ""
 	if interfaceID != "" {
-		query += ` and interface_id=$4::uuid`
+		ifaceFilter = ` and interface_id=$4::uuid`
 		args = append(args, interfaceID)
 	}
-	query += ` order by recorded_at asc limit 20000`
+	var query string
+	if minutes > 24*60 {
+		// Multi-day windows (7d / 30d): aggregate into 1-hour buckets inside
+		// PostgreSQL using max() for monotonic octet counters and avg() for rates.
+		query = `
+			select coalesce(interface_id::text,'') as iface,
+			       metric,
+			       max(unit) as unit,
+			       max(source) as source,
+			       date_trunc('hour', recorded_at) as bucket,
+			       case
+			         when metric in ('if_in_octets', 'if_out_octets') then max(value)
+			         else avg(value)
+			       end as val
+			from metric_samples
+			where tenant_id=$1::uuid and device_id=$2::uuid
+			  and recorded_at > now() - make_interval(mins => $3)` + ifaceFilter + `
+			group by 1, 2, 5
+			order by 5 asc`
+	} else {
+		inner := `
+			select coalesce(interface_id::text,'') as iface, metric, unit, source, recorded_at, value
+			from metric_samples
+			where tenant_id=$1::uuid and device_id=$2::uuid
+			  and recorded_at > now() - make_interval(mins => $3)` + ifaceFilter
+		query = `select iface, metric, unit, source, recorded_at, value from (` + inner + ` order by recorded_at desc limit 50000) sub order by recorded_at asc`
+	}
 	rows, err := s.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err

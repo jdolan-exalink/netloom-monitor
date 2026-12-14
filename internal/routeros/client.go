@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -87,15 +88,24 @@ func (c *Client) do(ctx context.Context, method, path string, body map[string]an
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var detail struct {
 			Message string `json:"message"`
-			Error   string `json:"error"`
+			Detail  string `json:"detail"`
+			Error   any    `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &detail)
-		msg := detail.Message
-		if msg == "" {
-			msg = detail.Error
+		parts := make([]string, 0, 2)
+		if strings.TrimSpace(detail.Message) != "" {
+			parts = append(parts, strings.TrimSpace(detail.Message))
 		}
+		if strings.TrimSpace(detail.Detail) != "" && detail.Detail != detail.Message {
+			parts = append(parts, strings.TrimSpace(detail.Detail))
+		}
+		msg := strings.Join(parts, ": ")
 		if msg == "" {
-			msg = strings.TrimSpace(string(raw))
+			if errStr, ok := detail.Error.(string); ok && strings.TrimSpace(errStr) != "" {
+				msg = strings.TrimSpace(errStr)
+			} else {
+				msg = strings.TrimSpace(string(raw))
+			}
 		}
 		return nil, &APIError{Status: resp.StatusCode, Message: msg}
 	}
@@ -141,7 +151,22 @@ func (c *Client) GetOne(ctx context.Context, path string) (map[string]any, error
 	return items[0], nil
 }
 
-// Post creates an object and returns the created row (includes .id).
+// Put creates an object via RouterOS 7 REST API (PUT /rest/<collection>)
+// and returns the created row (includes .id).
+func (c *Client) Put(ctx context.Context, path string, body map[string]any) (map[string]any, error) {
+	raw, err := c.do(ctx, http.MethodPut, path, body)
+	if err != nil {
+		return nil, err
+	}
+	var item map[string]any
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &item)
+	}
+	return item, nil
+}
+
+// Post runs a RouterOS 7 REST command endpoint (POST /rest/<path>) and returns
+// the JSON object response if present.
 func (c *Client) Post(ctx context.Context, path string, body map[string]any) (map[string]any, error) {
 	raw, err := c.do(ctx, http.MethodPost, path, body)
 	if err != nil {
@@ -154,9 +179,22 @@ func (c *Client) Post(ctx context.Context, path string, body map[string]any) (ma
 	return item, nil
 }
 
-// Patch updates an existing object addressed by .id.
+// Patch updates an existing RouterOS 7 object. If body contains ".id", it is
+// appended to the URL path (PATCH /rest/<collection>/<id>) and removed from
+// the JSON payload as required by RouterOS 7 REST API.
 func (c *Client) Patch(ctx context.Context, path string, body map[string]any) error {
-	_, err := c.do(ctx, http.MethodPatch, path, body)
+	targetPath := path
+	payload := body
+	if id, ok := body[".id"].(string); ok && strings.TrimSpace(id) != "" {
+		targetPath = strings.TrimRight(path, "/") + "/" + url.PathEscape(id)
+		payload = make(map[string]any, len(body))
+		for k, v := range body {
+			if k != ".id" {
+				payload[k] = v
+			}
+		}
+	}
+	_, err := c.do(ctx, http.MethodPatch, targetPath, payload)
 	return err
 }
 

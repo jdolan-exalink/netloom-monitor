@@ -1,153 +1,116 @@
-import type { Dashboard, TunnelsResponse, User } from '../../api/types'
+import type { Dashboard, SetupStatus, TunnelsResponse, VPNService } from '../../api/types'
 import { Icon } from '../../components/Icons'
 import { useT } from '../../i18n'
-import { formatDateTime, relativeTime } from '../../utils/format'
 
 interface Props {
-  user: User | null
   sites: number
   dashboard: Dashboard | null
+  status: SetupStatus | null
   tunnels: TunnelsResponse | null
-  onOpenIntegrations: () => void
-}
-
-function Row({ label, value, hint }: { label: string; value: string; hint?: string }) {
-  return (
-    <div className="summary-row">
-      <span>{label}</span>
-      <strong>
-        {value}
-        {hint ? <small className="muted"> {hint}</small> : null}
-      </strong>
-    </div>
-  )
+  vpns: VPNService[]
+  credentialsCount: number
+  onSelectSection: (section: 'integrations' | 'vpns' | 'security' | 'system') => void
 }
 
 /**
- * The three cards that open Configuración: when you last connected, the
- * network at a glance and the state of the VPN tunnels (with their own
- * last connection).
+ * Slim 1-row operational status bar at the top of Configuración: replaces the
+ * oversized 3-card block with 4 compact, clickable status tiles that jump
+ * straight to each relevant settings section.
  */
-export function SummaryCards({ user, sites, dashboard, tunnels, onOpenIntegrations }: Props) {
+export function SummaryCards({
+  sites,
+  dashboard,
+  status,
+  tunnels,
+  vpns,
+  credentialsCount,
+  onSelectSection,
+}: Props) {
   const t = useT()
   const byStatus = dashboard?.devices_by_status ?? {}
   const up = byStatus.up ?? 0
   const down = byStatus.down ?? 0
-  const activeTunnels = tunnels?.items.filter((tunnel) => tunnel.active).length ?? 0
-  const readyTunnels = tunnels?.items.filter((tunnel) => !tunnel.disabled).length ?? 0
+  const totalDevs = dashboard?.devices_total ?? 0
+  const intCount = [status?.mikrotik_configured, status?.opnsense_configured].filter(Boolean).length
+  const vpnOnline = vpns.reduce((sum, s) => sum + s.peers_online, 0)
+  const vpnTotal = vpns.reduce((sum, s) => sum + s.peers_total, 0)
+  const activeTunnels = (tunnels?.items ?? []).filter((tunnel) => tunnel.active).length
 
   return (
-    <div className="settings-cards">
-      <section className="summary-card">
-        <header>
-          <Icon name="user" size={16} />
-          <h3>{t('Última conexión')}</h3>
-        </header>
-        <div className="summary-rows">
-          <Row
-            label={t('Sesión actual')}
-            value={formatDateTime(user?.last_login_at)}
-            hint={relativeTime(user?.last_login_at)}
-          />
-          <Row
-            label={t('Conexión anterior')}
-            value={formatDateTime(user?.previous_login_at)}
-            hint={user?.previous_login_at ? relativeTime(user.previous_login_at) : undefined}
-          />
-          <Row label={t('Identificador')} value={user?.email ?? '—'} />
-        </div>
-      </section>
-
-      <section className="summary-card">
-        <header>
+    <div className="settings-status-strip">
+      <button
+        type="button"
+        className="settings-stat-tile"
+        onClick={() => onSelectSection('system')}
+      >
+        <span className="settings-stat-icon">
           <Icon name="globe" size={16} />
-          <h3>{t('Datos de red')}</h3>
-        </header>
-        <div className="summary-metrics">
-          <div>
-            <span>{t('Dispositivos')}</span>
-            <strong>{dashboard?.devices_total ?? '—'}</strong>
-            <small className="muted">
-              {t('{up} operativos · {down} caídos', { up, down })}
-            </small>
-          </div>
-          <div>
-            <span>{t('Agentes')}</span>
-            <strong>
-              {dashboard?.agents_online ?? 0}/{dashboard?.agents_total ?? 0}
-            </strong>
-            <small className="muted">{t('en línea')}</small>
-          </div>
-          <div>
-            <span>{t('Sitios')}</span>
-            <strong>{sites}</strong>
-            <small className="muted">{t('en el tenant')}</small>
-          </div>
-          <div>
-            <span>{t('Mapas · Monitores')}</span>
-            <strong>
-              {dashboard?.maps ?? 0} · {dashboard?.monitors ?? 0}
-            </strong>
-            <small className="muted">{t('y {n} por aprobar', { n: dashboard?.pending_approval ?? 0 })}</small>
-          </div>
+        </span>
+        <div className="settings-stat-body">
+          <small>{t('Red y Plataforma')}</small>
+          <strong className="mono">
+            {up}/{totalDevs} {t('up')}
+          </strong>
+          <span className="muted">
+            {down > 0 ? `${down} ${t('caídos')} · ` : ''}
+            {dashboard?.agents_online ?? 0}/{dashboard?.agents_total ?? 0} {t('agentes')} · {sites} {t('sitios')}
+          </span>
         </div>
-      </section>
+      </button>
 
-      <section className="summary-card">
-        <header>
+      <button
+        type="button"
+        className="settings-stat-tile"
+        onClick={() => onSelectSection('integrations')}
+      >
+        <span className="settings-stat-icon">
           <Icon name="plug" size={16} />
-          <h3>{t('Túneles VPN')}</h3>
-          {tunnels?.configured ? (
-            <span className={`badge ${activeTunnels > 0 ? '' : 'warning'}`}>
-              {t('{a}/{b} activos', { a: activeTunnels, b: readyTunnels })}
-            </span>
-          ) : null}
-        </header>
+        </span>
+        <div className="settings-stat-body">
+          <small>{t('Integraciones')}</small>
+          <strong className="mono">{intCount}/2 {t('activas')}</strong>
+          <span className="muted">
+            MikroTik {status?.mikrotik_configured ? '✓' : '·'} · OPNsense {status?.opnsense_configured ? '✓' : '·'}
+            {tunnels?.configured ? ` · ${activeTunnels} IPsec` : ''}
+          </span>
+        </div>
+      </button>
 
-        {!tunnels ? (
-          <p className="hint">{t('Cargando…')}</p>
-        ) : !tunnels.configured ? (
-          <div className="summary-empty">
-            <p className="hint">
-              {t(
-                'Sin MikroTik guardado todavía: la configuración de los túneles IPsec sale del equipo que declares en Integraciones.',
-              )}
-            </p>
-            <button className="button ghost small" type="button" onClick={onOpenIntegrations}>
-              {t('Configurar MikroTik')}
-            </button>
-          </div>
-        ) : tunnels.error ? (
-          <div className="summary-alert">
-            <Icon name="alert" size={15} />
-            <span>{tunnels.error}</span>
-          </div>
-        ) : tunnels.items.length === 0 ? (
-          <p className="hint">{t('El equipo no tiene peers IPsec configurados.')}</p>
-        ) : (
-          <div className="tunnel-list">
-            {tunnels.items.slice(0, 5).map((tunnel) => (
-              <div key={tunnel.id} className="tunnel-row">
-                <span className={`dot ${tunnel.active ? 'status-up' : 'status-down'}`} />
-                <span className="tunnel-name" title={tunnel.remote}>
-                  {tunnel.name}
-                </span>
-                <strong className="mono muted">{tunnel.remote}</strong>
-                <small className="muted">
-                  {tunnel.disabled
-                    ? t('Desactivado')
-                    : tunnel.active
-                      ? t('Activo {when}', { when: relativeTime(tunnel.connected_since ?? null) })
-                      : t('Inactivo')}
-                </small>
-              </div>
-            ))}
-            {tunnels.items.length > 5 ? (
-              <p className="hint">{t('+{n} túneles más en el equipo.', { n: tunnels.items.length - 5 })}</p>
-            ) : null}
-          </div>
-        )}
-      </section>
+      <button
+        type="button"
+        className="settings-stat-tile is-vpn"
+        onClick={() => onSelectSection('vpns')}
+      >
+        <span className="settings-stat-icon">
+          <Icon name="shield" size={16} />
+        </span>
+        <div className="settings-stat-body">
+          <small>{t('Servicios VPN')}</small>
+          <strong className="mono">
+            {vpns.length > 0 ? `${vpnOnline}/${vpnTotal} ${t('en línea')}` : t('Sin VPNs')}
+          </strong>
+          <span className="muted">
+            {vpns.length > 0
+              ? t('{n} servicios conectados', { n: vpns.length })
+              : t('Conectar NetBird / WireGuard')}
+          </span>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        className="settings-stat-tile"
+        onClick={() => onSelectSection('security')}
+      >
+        <span className="settings-stat-icon">
+          <Icon name="settings" size={16} />
+        </span>
+        <div className="settings-stat-body">
+          <small>{t('Bóveda y Auditoría')}</small>
+          <strong className="mono">{credentialsCount} {t('credenciales')}</strong>
+          <span className="muted">{t('Cifrado AES-GCM · Log de cambios')}</span>
+        </div>
+      </button>
     </div>
   )
 }

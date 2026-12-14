@@ -28,30 +28,54 @@ import {
   utilizationColor,
 } from '../utils/format'
 import { Icon } from './Icons'
+import { PopupCloseButton } from './PopupCloseButton'
 import { EmptyState, SecurityBadge, SeverityBadge, StatusBadge } from './Indicators'
 import { DeviceServicesPanel } from './DeviceServicesPanel'
 import { MikroTikDevicePanel } from './MikroTikDevicePanel'
 import { ProxmoxDevicePanel } from './ProxmoxDevicePanel'
 import { Sparkline } from './Sparkline'
+import { VpnDevicePanel } from './VpnDevicePanel'
+import { formatWifiUptime, signalTone, type DeviceWifiSummary } from './MapWifiDrawer'
+import { formatBpsCompact, formatBytes } from '../utils/format'
 
-type Tab = 'general' | 'services' | 'interfaces' | 'mikrotik' | 'proxmox' | 'edit' | 'security' | 'events'
+type Tab =
+  | 'general'
+  | 'services'
+  | 'interfaces'
+  | 'mikrotik'
+  | 'proxmox'
+  | 'vpn'
+  | 'wifi'
+  | 'edit'
+  | 'security'
+  | 'events'
 
 interface Props {
   element: MapElement
   mode: MapMode
   liveTick: number
+  wifiSummary?: DeviceWifiSummary
+  onOpenWifiModal?: () => void
   onClose: () => void
   onDeleted: () => void
   onChanged: () => void
 }
 
-export function DeviceInspector({ element, mode, liveTick, onClose, onDeleted, onChanged }: Props) {
+export function DeviceInspector({ element, mode, liveTick, wifiSummary, onOpenWifiModal, onClose, onDeleted, onChanged }: Props) {
   const t = useT()
   const { canWrite } = useAuth()
   const deviceId = element.device!.id
 
-  const [tab, setTab] = useState<Tab>('general')
+  const [tab, setTab] = useState<Tab>(() => (mode === 'edit' && canWrite ? 'edit' : 'general'))
   const [wide, setWide] = useState(false)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
   const [device, setDevice] = useState<Device | null>(element.device ?? null)
   const [interfaces, setInterfaces] = useState<NetworkInterface[]>([])
   const [monitors, setMonitors] = useState<Monitor[]>([])
@@ -79,6 +103,7 @@ export function DeviceInspector({ element, mode, liveTick, onClose, onDeleted, o
   const [syncingSNMP, setSyncingSNMP] = useState(false)
   const [runningMonId, setRunningMonId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [silencing, setSilencing] = useState(false)
 
   // Editable device fields
   const [name, setName] = useState(element.device?.name ?? '')
@@ -110,6 +135,8 @@ export function DeviceInspector({ element, mode, liveTick, onClose, onDeleted, o
     { id: 'interfaces', label: 'Interfaces' },
     { id: 'mikrotik', label: 'MikroTik' },
     { id: 'proxmox', label: 'Proxmox' },
+    { id: 'vpn', label: 'VPN' },
+    ...(wifiSummary ? [{ id: 'wifi' as Tab, label: `WiFi (${wifiSummary.clientsCount})` }] : []),
     ...(canWrite ? [{ id: 'edit' as Tab, label: 'Editar' }] : []),
     { id: 'security', label: 'Seguridad' },
     { id: 'events', label: 'Eventos' },
@@ -220,6 +247,7 @@ export function DeviceInspector({ element, mode, liveTick, onClose, onDeleted, o
       setDevice(updated)
       setActionMsg(t('Dispositivo actualizado'))
       onChanged()
+      if (mode === 'edit') onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : t('No se pudo guardar el dispositivo'))
     } finally {
@@ -326,6 +354,27 @@ export function DeviceInspector({ element, mode, liveTick, onClose, onDeleted, o
     }
   }
 
+  async function silenceDevice2h() {
+    setSilencing(true)
+    setError('')
+    setActionMsg('')
+    try {
+      await api.createMaintenanceWindow({
+        name: `${t('Mantenimiento rápido')} · ${device?.name ?? element.label ?? ''}`,
+        scope: 'device',
+        device_id: deviceId,
+        duration_minutes: 120,
+        reason: t('Silenciado desde el mapa (2 horas)'),
+        suppress_alerts: true,
+      })
+      setActionMsg(t('Alertas silenciadas por 2 horas para este equipo (ventana de mantenimiento activa).'))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('No se pudo crear la ventana de mantenimiento'))
+    } finally {
+      setSilencing(false)
+    }
+  }
+
   async function openIP(ip: string) {
     try {
       setIpDetail(await api.securityIP(ip))
@@ -337,7 +386,16 @@ export function DeviceInspector({ element, mode, liveTick, onClose, onDeleted, o
   const downMonitors = monitors.filter((m) => m.last_status === 'down').length
 
   return (
-    <aside className={`inspector ${wide ? 'is-wide' : ''}`} aria-label={t('Inspector del dispositivo')}>
+    <div
+      className="inspector-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('Inspector del dispositivo')}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <aside className={`inspector ${wide ? 'is-wide' : ''}`}>
       <div className="inspector-head">
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, minWidth: 0 }}>
           <span className={`dhc-hw-badge status-${device?.status ?? 'unknown'}`} style={{ marginTop: 2 }}>
@@ -358,6 +416,18 @@ export function DeviceInspector({ element, mode, liveTick, onClose, onDeleted, o
           </div>
         </div>
         <div className="inspector-head-actions">
+          {canWrite ? (
+            <button
+              type="button"
+              className="icon-button"
+              disabled={silencing}
+              onClick={() => void silenceDevice2h()}
+              title={t('Silenciar alertas 2h (Mantenimiento)')}
+              aria-label={t('Silenciar alertas 2h (Mantenimiento)')}
+            >
+              <Icon name="wrench" size={15} />
+            </button>
+          ) : null}
           <button
             className="icon-button"
             onClick={() => setWide((v) => !v)}
@@ -366,9 +436,7 @@ export function DeviceInspector({ element, mode, liveTick, onClose, onDeleted, o
           >
             <Icon name={wide ? 'collapse' : 'expand'} size={15} />
           </button>
-          <button className="icon-button" onClick={onClose} aria-label={t('Cerrar inspector')}>
-            <Icon name="close" />
-          </button>
+          <PopupCloseButton onClick={onClose} label={t('Cerrar inspector')} />
         </div>
       </div>
 
@@ -768,6 +836,80 @@ export function DeviceInspector({ element, mode, liveTick, onClose, onDeleted, o
           />
         ) : null}
 
+        {tab === 'vpn' && device ? <VpnDevicePanel device={device} /> : null}
+
+        {tab === 'wifi' && wifiSummary ? (
+          <div className="stack">
+            <div className="action-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <strong>
+                  {wifiSummary.apName} ({wifiSummary.controllerKind === 'unifi' ? 'UniFi' : 'Omada'})
+                </strong>
+                <div className="muted mono" style={{ fontSize: 12 }}>
+                  {wifiSummary.clientsCount} {t('clientes')} · ↓ {formatBpsCompact(wifiSummary.rxBps)} · ↑{' '}
+                  {formatBpsCompact(wifiSummary.txBps)}
+                </div>
+              </div>
+              {onOpenWifiModal ? (
+                <button type="button" className="button primary small" onClick={onOpenWifiModal}>
+                  <Icon name="wifi" size={14} /> {t('Abrir vista completa WiFi')}
+                </button>
+              ) : null}
+            </div>
+            {wifiSummary.clients.length === 0 ? (
+              <EmptyState title={t('Sin clientes WiFi en este AP')}>
+                {t('No hay dispositivos inalámbricos asociados a este punto de acceso en este momento.')}
+              </EmptyState>
+            ) : (
+              <div className="vpn-peers-table-wrap">
+                <table className="data-table compact vpn-peers-table">
+                  <thead>
+                    <tr>
+                      <th>{t('Cliente')}</th>
+                      <th>SSID / {t('Banda')}</th>
+                      <th>IP</th>
+                      <th>{t('Señal')}</th>
+                      <th>{t('Conectado')}</th>
+                      <th style={{ textAlign: 'right' }}>{t('Tráfico')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {wifiSummary.clients.map((c) => (
+                      <tr key={c.mac}>
+                        <td>
+                          <strong>{c.name || c.hostname || c.mac}</strong>
+                          <div className="muted mono" style={{ fontSize: 11 }}>{c.mac}</div>
+                        </td>
+                        <td>
+                          <strong>{c.ssid || '—'}</strong>
+                          <div className="muted" style={{ fontSize: 11 }}>
+                            {[c.band, c.channel ? `CH ${c.channel}` : '', c.radio_proto].filter(Boolean).join(' · ')}
+                          </div>
+                        </td>
+                        <td className="mono">{c.ip || '—'}</td>
+                        <td>
+                          <span className={`wifi-signal-dot tone-${signalTone(c.rssi, c.signal_pct)}`} />{' '}
+                          <span className="mono">{c.rssi ? `${c.rssi} dBm` : `${c.signal_pct ?? 0}%`}</span>
+                        </td>
+                        <td className="mono">{formatWifiUptime(c.uptime_sec)}</td>
+                        <td className="mono" style={{ textAlign: 'right', fontSize: 12 }}>
+                          <div>
+                            <span style={{ color: '#46cfa4' }}>↓ {formatBpsCompact(c.rx_bps)}</span> ·{' '}
+                            <span style={{ color: '#63aff7' }}>↑ {formatBpsCompact(c.tx_bps)}</span>
+                          </div>
+                          <div className="muted" style={{ fontSize: 11 }}>
+                            {formatBytes(c.rx_bytes + c.tx_bytes)}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ) : null}
+
         {tab === 'edit' && canWrite && device ? (
           <div className="stack">
             {/* Visual Icon Picker */}
@@ -1047,7 +1189,8 @@ export function DeviceInspector({ element, mode, liveTick, onClose, onDeleted, o
         <span>{t('Fuente: {source}', { source: source ? sourceLabel(source) : t('sin datos') })}</span>
         <span>{t('Retención: 30 min en esta vista')}</span>
       </div>
-    </aside>
+      </aside>
+    </div>
   )
 }
 
@@ -1074,9 +1217,7 @@ function IPDetailPanel({ detail, onClose }: { detail: IPDetail; onClose: () => v
           <strong>{detail.ip}</strong>
           <span>{detail.country || '—'} · {detail.asn || '—'} · {t('{n} eventos', { n: detail.count })}</span>
         </div>
-        <button className="icon-button" onClick={onClose} aria-label={t('Cerrar detalle IP')}>
-          <Icon name="close" size={15} />
-        </button>
+        <PopupCloseButton size="sm" onClick={onClose} label={t('Cerrar detalle IP')} />
       </div>
       <div className="ip-detail-grid">
         <div><span>{t('Primera vez')}</span><strong>{formatDateTime(detail.first_seen)}</strong></div>

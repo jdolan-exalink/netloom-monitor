@@ -305,6 +305,52 @@ export interface EventItem {
   payload: Record<string, unknown>
 }
 
+export interface TopTrafficEntry {
+  device_id: string
+  device_name: string
+  device_ip: string
+  interface_id?: string
+  interface_name: string
+  rx_bps: number
+  tx_bps: number
+  total_bps: number
+  speed_bps: number
+  utilization: number
+  recorded_at: string
+}
+
+export interface TopVPNPeerEntry {
+  service_id: string
+  service_name: string
+  service_kind: VPNKind | string
+  peer_id: string
+  name: string
+  user?: string
+  ip?: string
+  endpoint?: string
+  os?: string
+  online: boolean
+  rx_bytes: number
+  tx_bytes: number
+  total_bytes: number
+  rx_bps?: number
+  tx_bps?: number
+  has_traffic: boolean
+  connected_since?: string
+  last_handshake?: string
+}
+
+export interface DashboardDeviceHealth {
+  id: string
+  name: string
+  primary_ip: string
+  vendor: string
+  status: string
+  last_seen_at?: string | null
+  latency_ms?: number | null
+  cpu_percent?: number | null
+}
+
 export interface Dashboard {
   devices_total: number
   devices_by_status: Record<string, number>
@@ -315,6 +361,10 @@ export interface Dashboard {
   agents_total: number
   security: SecuritySummary
   recent_events: EventItem[] | null
+  top_lan_traffic?: TopTrafficEntry[]
+  top_vpn_traffic?: TopVPNPeerEntry[]
+  problem_devices?: DashboardDeviceHealth[]
+  top_latency_devices?: DashboardDeviceHealth[]
 }
 
 export interface Monitor {
@@ -778,8 +828,74 @@ export interface MikroTikLiveResponse {
   ipsec: Tunnel[]
   wireguard: MikroTikWGPeer[]
   ppp_active: MikroTikPPPSession[]
+  queues?: Array<{
+    id: string
+    name: string
+    target: string
+    max_limit: string
+    rate: string
+    bytes: string
+    disabled: boolean
+    comment?: string
+  }>
+  conntrack?: {
+    enabled: string
+    total_entries: number
+    max_entries: number
+  }
   firewall: MikroTikFirewallInfo
   logs: MikroTikLogEntry[]
+}
+
+export interface SlaReportDevice {
+  device_id: string
+  name: string
+  primary_ip: string
+  vendor: string
+  status: string
+  sla_pct: number
+  avg_latency_ms?: number | null
+  avg_cpu_pct?: number | null
+  samples: number
+}
+
+export interface SlaReportBandwidth {
+  device_id: string
+  device_name: string
+  interface_name: string
+  rx_bytes: number
+  tx_bytes: number
+  total_bytes: number
+  peak_bps: number
+}
+
+export interface SlaReportVpn {
+  name: string
+  kind: string
+  status: string
+  peers_online: number
+  peers_total: number
+  rx_bytes: number
+  tx_bytes: number
+}
+
+export interface SlaReport {
+  days: number
+  generated_at: string
+  devices_total: number
+  devices_up: number
+  devices_degraded: number
+  devices_down: number
+  overall_sla_pct: number
+  total_rx_bytes: number
+  total_tx_bytes: number
+  vpn_online: number
+  vpn_total: number
+  security_events_total: number
+  security_incidents: number
+  devices: SlaReportDevice[]
+  bandwidth: SlaReportBandwidth[]
+  vpns: SlaReportVpn[]
 }
 
 export interface MikroTikTestResponse {
@@ -1027,4 +1143,336 @@ export interface DudeImportResult {
     warnings?: string[]
   }
   source_path: string
+}
+
+/** Supported VPN control planes: NetBird, NetLoom 2.0 and WireGuard on
+ * MikroTik or OPNsense. */
+export type VPNKind = 'netbird' | 'netloom' | 'mikrotik_wg' | 'opnsense_wg'
+
+/** One connected user (or site-to-site peer) as the provider reports it. */
+export interface VPNPeer {
+  id: string
+  name: string
+  user?: string
+  ip?: string
+  endpoint?: string
+  os?: string
+  online: boolean
+  disabled?: boolean
+  /** RFC3339; absent when the provider never reported a handshake. */
+  last_handshake?: string
+  /** RFC3339; start of the current online session when online. */
+  connected_since?: string
+  rx_bytes: number
+  tx_bytes: number
+  /** Instantaneous per-peer rate in bps when the provider reports byte counters. */
+  rx_bps?: number
+  tx_bps?: number
+  /** false = the provider does not expose counters for this peer. */
+  has_traffic: boolean
+}
+
+export interface VPNService {
+  id: string
+  tenant_id: string
+  name: string
+  kind: VPNKind
+  /** NetBird only: 'pat' (personal access token), 'password' (dashboard user
+   * and password through the IdP) or 'oauth' (client credentials). */
+  auth_mode: 'pat' | 'password' | 'oauth'
+  base_url: string
+  device_id?: string | null
+  verify_tls: boolean
+  interval_seconds: number
+  enabled: boolean
+  last_status: 'ok' | 'error' | 'unknown'
+  last_error: string
+  last_checked_at?: string | null
+  peers_online: number
+  peers_total: number
+  rx_bytes: number
+  tx_bytes: number
+  capabilities: Record<string, unknown>
+  peers: VPNPeer[]
+  created_at: string
+  updated_at: string
+  /** false when the sealed secret is missing (the service cannot poll). */
+  has_credential: boolean
+}
+
+/** Create/update payload; the secret fields are only sent when they change. */
+export interface VPNServiceInput {
+  /** Optional service ID used only by /vpn/check when testing edits without re-typing secrets. */
+  service_id?: string
+  name: string
+  kind: VPNKind
+  auth_mode?: 'pat' | 'password' | 'oauth'
+  base_url: string
+  device_id?: string
+  verify_tls: boolean
+  interval_seconds: number
+  enabled?: boolean
+  username?: string
+  password?: string
+  api_key?: string
+  api_secret?: string
+  /** NetBird OAuth2: identity provider token endpoint. */
+  token_url?: string
+  client_id?: string
+  client_secret?: string
+}
+
+export interface VPNCheckReport {
+  ok: boolean
+  error?: string
+  error_code?: 'tls_error' | 'auth_error' | 'unreachable' | 'not_found' | string
+  hint?: string
+  online: number
+  total: number
+  has_traffic: boolean
+  took_ms: number
+  fetched_at?: string
+  device?: string
+  service_id?: string
+  recorded: boolean
+  peers_sample?: VPNPeer[]
+}
+
+export interface VPNTrafficPoint {
+  t: string
+  rx: number
+  tx: number
+  online: boolean
+}
+
+export interface VPNTrafficPeer {
+  id: string
+  name: string
+  user?: string
+  online: boolean
+  rx_bytes: number
+  tx_bytes: number
+  has_data: boolean
+  samples: VPNTrafficPoint[]
+}
+
+export interface VPNTrafficResponse {
+  hours: number
+  from: string
+  peers: VPNTrafficPeer[]
+}
+
+export interface WanLiveSample {
+  device_id: string
+  interface_id: string
+  status: 'up' | 'down' | 'unknown'
+  rx_bps: number
+  tx_bps: number
+  has_rate: boolean
+  in_octets?: number
+  out_octets?: number
+  source: string
+  sampled_at: string
+}
+
+export interface InternetProbeSample {
+  target: string
+  ok: boolean
+  latency_ms: number
+  packet_loss_pct: number
+  samples: number
+  checked_at: string
+}
+
+export interface WanLiveResponse {
+  items: WanLiveSample[]
+  internet_probe?: InternetProbeSample
+  sampled_at: string
+}
+
+export interface SystemHealth {
+  status: string
+  checked_at: string
+  env: string
+  db_size_bytes: number
+  metric_samples_count: number
+  oldest_metric_sample?: string | null
+  metric_retention_days: number
+  link_poll_interval_s: number
+  ws_clients: number
+  devices: { total: number; up: number; down: number }
+  agents: { total: number; online: number }
+  vpns: { total: number; ok: number }
+  duplicate_dude_interfaces: number
+}
+
+export interface ReconcileInterfacesReport {
+  merged_count: number
+  links_moved: number
+  samples_moved: number
+  merged_names: string[]
+}
+
+export interface MaintenanceWindow {
+  id: string
+  tenant_id: string
+  name: string
+  scope: 'global' | 'site' | 'device'
+  device_id?: string | null
+  device_name?: string
+  site_id?: string | null
+  starts_at: string
+  ends_at: string
+  reason?: string
+  suppress_alerts: boolean
+  created_by?: string
+  created_at: string
+  active: boolean
+}
+
+export interface SyslogMessage {
+  id: number
+  tenant_id: string
+  device_id?: string | null
+  device_name?: string
+  source_ip: string
+  protocol: 'syslog' | 'snmp_trap'
+  facility: string
+  severity: 'critical' | 'error' | 'warning' | 'info'
+  tag: string
+  message: string
+  received_at: string
+}
+
+export interface ConfigBackupSummary {
+  id: string
+  tenant_id: string
+  device_id?: string | null
+  device_name: string
+  host: string
+  vendor: string
+  source: string
+  sha256: string
+  size_bytes: number
+  changed_from_prev: boolean
+  created_at: string
+}
+
+export interface ConfigBackupDetail extends ConfigBackupSummary {
+  config_text: string
+  prev_backup_id?: string
+  prev_config_text?: string
+}
+
+export interface ReportSchedule {
+  id: string
+  tenant_id: string
+  name: string
+  frequency: 'daily' | 'weekly' | 'monthly'
+  day_of_week: number
+  hour_utc: number
+  days_window: number
+  channel_ids: string[]
+  enabled: boolean
+  last_sent_at?: string | null
+  created_at: string
+}
+
+export type WiFiControllerKind = 'unifi' | 'omada'
+
+export interface WiFiAccessPoint {
+  mac: string
+  name: string
+  ip: string
+  model?: string
+  version?: string
+  online: boolean
+  clients_count: number
+  rx_bytes: number
+  tx_bytes: number
+  rx_bps: number
+  tx_bps: number
+  channel_2g?: number
+  channel_5g?: number
+  uptime_sec?: number
+  cpu_pct?: number
+  mem_pct?: number
+}
+
+export interface WiFiClient {
+  mac: string
+  name: string
+  hostname?: string
+  ip?: string
+  ssid?: string
+  vlan?: number
+  band?: string
+  channel?: number
+  radio_proto?: string
+  rssi?: number
+  signal_pct?: number
+  ap_mac?: string
+  ap_name?: string
+  ap_ip?: string
+  rx_bytes: number
+  tx_bytes: number
+  rx_bps: number
+  tx_bps: number
+  uptime_sec?: number
+  connected_since?: string | null
+  vendor?: string
+  is_guest?: boolean
+  online: boolean
+}
+
+export interface WiFiController {
+  id: string
+  tenant_id: string
+  name: string
+  kind: WiFiControllerKind
+  base_url: string
+  site_name: string
+  verify_tls: boolean
+  interval_seconds: number
+  enabled: boolean
+  last_status: 'ok' | 'error' | 'unknown'
+  last_error: string
+  last_checked_at?: string | null
+  aps_online: number
+  aps_total: number
+  clients_online: number
+  rx_bytes: number
+  tx_bytes: number
+  rx_bps: number
+  tx_bps: number
+  aps: WiFiAccessPoint[]
+  clients: WiFiClient[]
+  created_at: string
+  updated_at: string
+  has_credential: boolean
+}
+
+export interface WiFiControllerInput {
+  controller_id?: string
+  name: string
+  kind: WiFiControllerKind
+  base_url: string
+  site_name?: string
+  verify_tls?: boolean
+  interval_seconds?: number
+  enabled?: boolean
+  username?: string
+  password?: string
+  api_key?: string
+}
+
+export interface WiFiCheckReport {
+  ok: boolean
+  error?: string
+  took_ms?: number
+  site_resolved?: string
+  aps_online?: number
+  aps_total?: number
+  clients_online?: number
+  clients_sample?: WiFiClient[]
 }

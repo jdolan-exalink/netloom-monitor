@@ -219,7 +219,7 @@ export function SetupPage() {
       const result = await api.mikrotikCheck(mikrotikBody())
       setCheck(result)
       setReconfigure(true)
-      if (result.reachable && result.proposed_changes.length === 0) markCompleted('mikrotik')
+      if (result.reachable && (result.proposed_changes ?? []).length === 0) markCompleted('mikrotik')
     } catch (err) {
       setCheck(null)
       setError(err instanceof Error ? err.message : t('No se pudo verificar la conexión con MikroTik'))
@@ -569,35 +569,37 @@ export function SetupPage() {
 
             {check.error ? <div className="form-error">{check.error}</div> : null}
 
-            <ul className="setup-checks">
-              {check.checks.map((item) => (
-                <li key={item.id} className={`setup-check ${item.ok ? 'ok' : 'fail'}`}>
-                  <Icon name={item.ok ? 'check' : 'close'} size={16} />
-                  <div>
-                    <div className="setup-check-head">
-                      <strong>{item.label}</strong>
-                      <span className={`badge ${item.ok ? '' : 'warning'}`}>
-                        {item.ok ? t('OK') : item.fixable ? t('Corregible') : t('Revisar')}
-                      </span>
+            {(check.checks ?? []).length > 0 ? (
+              <ul className="setup-checks">
+                {(check.checks ?? []).map((item) => (
+                  <li key={item.id} className={`setup-check ${item.ok ? 'ok' : 'fail'}`}>
+                    <Icon name={item.ok ? 'check' : 'close'} size={16} />
+                    <div>
+                      <div className="setup-check-head">
+                        <strong>{item.label}</strong>
+                        <span className={`badge ${item.ok ? '' : 'warning'}`}>
+                          {item.ok ? t('OK') : item.fixable ? t('Corregible') : t('Revisar')}
+                        </span>
+                      </div>
+                      {item.detail ? <p className="hint">{item.detail}</p> : null}
                     </div>
-                    {item.detail ? <p className="hint">{item.detail}</p> : null}
-                  </div>
-                </li>
-              ))}
-            </ul>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
 
-            {check.proposed_changes.length > 0 ? (
+            {(check.proposed_changes ?? []).length > 0 ? (
               <div>
                 <p className="section-title">{t('Se aplicará')}</p>
                 <ul className="bullet-list">
-                  {check.proposed_changes.map((change) => (
+                  {(check.proposed_changes ?? []).map((change) => (
                     <li key={change.id}>{change.description}</li>
                   ))}
                 </ul>
               </div>
             ) : null}
 
-            {check.proposed_changes.length > 0 ? (
+            {(check.proposed_changes ?? []).length > 0 ? (
               confirming ? (
                 <div className="setup-confirm">
                   <p>

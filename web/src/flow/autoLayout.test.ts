@@ -160,7 +160,7 @@ describe('P0/P2 NOC map engine', () => {
     const nodes = toFlowNodes(view, 'operation')
     const edges = toFlowEdges(view)
 
-    for (const kind of ['hierarchical', 'hierarchical-lr', 'deoverlap', 'radial', 'force', 'grid'] as const) {
+    for (const kind of ['hierarchical', 'hierarchical-lr', 'star', 'subnets', 'ring', 'deoverlap', 'radial', 'force', 'grid'] as const) {
       const pos = computeAutoLayout(nodes, edges, kind)
       expect(pos).toHaveLength(24)
       expect(hasNodeOverlap(nodes, pos)).toBe(false)

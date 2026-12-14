@@ -55,37 +55,46 @@ func (f *fakeRouterOS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(f.filter)
 	case get && path == "/ip/firewall/raw":
 		write(f.raw)
-	case r.Method == http.MethodPost && path == "/ip/firewall/raw":
+	case r.Method == http.MethodPut && path == "/ip/firewall/filter":
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		body[".id"] = "*NEW"
-		f.raw = append(f.raw, body)
+		f.filter = append(f.filter, body)
 		f.posts = append(f.posts, body)
 		w.WriteHeader(http.StatusCreated)
 		write(body)
 	case r.Method == http.MethodPatch:
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		// RouterOS 7 REST API expects PATCH /rest/<collection>/<id> without .id in body.
+		if _, hasIDInBody := body[".id"]; hasIDInBody {
+			w.WriteHeader(http.StatusBadRequest)
+			write(map[string]any{"error": 400, "message": "Bad Request", "detail": "unknown parameter .id"})
+			return
+		}
 		f.patches = append(f.patches, body)
-		id, _ := body[".id"].(string)
-		switch path {
-		case "/system/logging/action":
+		switch {
+		case strings.HasPrefix(path, "/system/logging/action/"):
+			id := strings.TrimPrefix(path, "/system/logging/action/")
 			if v, ok := body["memory-lines"].(string); ok {
 				f.memoryLines = v
 			}
-		case "/ip/firewall/filter":
+			write(map[string]any{".id": id})
+		case strings.HasPrefix(path, "/ip/firewall/filter/"):
+			id := strings.TrimPrefix(path, "/ip/firewall/filter/")
 			for i, rule := range f.filter {
 				if rid, _ := rule[".id"].(string); rid == id {
 					for k, v := range body {
-						if k != ".id" {
-							rule[k] = v
-						}
+						rule[k] = v
 					}
 					f.filter[i] = rule
 				}
 			}
+			write(map[string]any{".id": id})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			write(map[string]any{"error": 400, "message": "Bad Request", "detail": "missing id in path"})
 		}
-		write(map[string]any{".id": id})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		write(map[string]string{"message": "no such path"})
@@ -191,10 +200,10 @@ func TestApplyCreatesDetectionWhenNothingExists(t *testing.T) {
 	if len(applied) != 1 || applied[0].ID != CheckDetection {
 		t.Fatalf("expected only the detection change, got %+v", applied)
 	}
-	if len(fake.raw) != 1 {
-		t.Fatalf("expected one raw rule, got %+v", fake.raw)
+	if len(fake.filter) != 2 {
+		t.Fatalf("expected created filter PSD rule, got %+v", fake.filter)
 	}
-	rule := fake.raw[0]
+	rule := fake.filter[1]
 	if rule["comment"] != DetectionComment {
 		t.Fatalf("rule must be tagged: %+v", rule)
 	}

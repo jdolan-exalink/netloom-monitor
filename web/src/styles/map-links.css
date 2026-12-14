@@ -9,90 +9,129 @@
   left: 0;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 1px 5px;
+  gap: 5px;
+  padding: 3px 9px;
+  min-height: 23px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--bg-canvas, #0d1117) 88%, var(--bg-panel));
-  border: 1px solid color-mix(in srgb, var(--border-strong) 80%, transparent);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.34);
-  font-size: 8.5px;
-  line-height: 1.35;
+  background: color-mix(in srgb, var(--bg-elevated, #0f172a) 92%, var(--bg-panel));
+  border: 1px solid color-mix(in srgb, var(--border-strong) 88%, transparent);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
+  font-size: 11.5px;
+  line-height: 1.25;
   white-space: nowrap;
   pointer-events: all;
   cursor: pointer;
   color: var(--text);
   transform-origin: center center;
   transition: transform 0.12s ease, border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
-  z-index: 2;
+  z-index: 3;
 }
 
 .react-flow .link-pill:hover {
-  z-index: 12;
+  z-index: 20;
+  opacity: 1 !important;
   border-color: var(--accent) !important;
-  box-shadow: 0 0 0 2px var(--accent-soft), 0 4px 12px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 6px 16px rgba(0, 0, 0, 0.5);
 }
 
 .react-flow .link-pill.selected,
 .react-flow .link-pill.is-highlighted {
-  z-index: 10;
-  box-shadow: 0 0 0 2px var(--accent-soft), 0 4px 10px rgba(0, 0, 0, 0.4);
+  z-index: 12;
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.react-flow .link-pill.is-active {
+  z-index: 5;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.48);
+}
+
+/* Quiet idle pill when link has 0 bps traffic so active flows stand out. */
+.react-flow .link-pill.is-idle {
+  opacity: 0.68;
+  background: color-mix(in srgb, var(--bg-canvas, #0d1117) 84%, transparent);
+  border-color: color-mix(in srgb, var(--border) 82%, transparent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+.react-flow .link-pill.is-idle .link-pill-rx,
+.react-flow .link-pill.is-idle .link-pill-tx {
+  color: var(--text-muted);
 }
 
 /* Subtle pill when the link has no telemetry yet (interface/link name only). */
 .react-flow .link-pill.is-subtle {
-  background: color-mix(in srgb, var(--bg-canvas, #0d1117) 78%, transparent);
+  background: color-mix(in srgb, var(--bg-canvas, #0d1117) 80%, transparent);
   border-color: color-mix(in srgb, var(--border) 75%, transparent);
   box-shadow: none;
   opacity: 0.72;
-  padding: 0 4px;
+  padding: 1.5px 6px;
 }
 .react-flow .link-pill.is-subtle:hover {
   opacity: 1;
 }
 
 .react-flow .link-pill.is-down {
-  background: rgba(239, 68, 68, 0.18);
+  background: rgba(239, 68, 68, 0.22);
   border-color: var(--danger) !important;
   color: #fca5a5;
+  z-index: 8;
 }
 
 .link-pill-dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   flex: 0 0 auto;
 }
 
 .link-pill-rate {
-  font-size: 8.5px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
   font-weight: 700;
-  letter-spacing: -0.2px;
+  letter-spacing: -0.15px;
   font-variant-numeric: tabular-nums;
   color: var(--text);
 }
 
+.link-pill-rx {
+  color: #46cfa4;
+}
+
+.link-pill-tx {
+  color: #63aff7;
+}
+
+[data-theme="light"] .link-pill-rx {
+  color: #047857;
+}
+
+[data-theme="light"] .link-pill-tx {
+  color: #0369a1;
+}
+
 .link-pill-sep {
   opacity: 0.45;
-  margin: 0 2px;
+  margin: 0 3px;
 }
 
 .link-pill-util {
-  font-size: 8px;
+  font-size: 10.5px;
   font-weight: 800;
-  margin-left: 1px;
+  margin-left: 2px;
 }
 
 .link-pill-name {
-  font-size: 8px;
+  font-size: 10.5px;
   font-weight: 600;
   color: var(--text-muted);
   letter-spacing: 0.1px;
 }
 
 .link-pill-down {
-  font-size: 7.5px;
+  font-size: 10.5px;
   font-weight: 800;
-  letter-spacing: 0.35px;
+  letter-spacing: 0.4px;
 }
 
 /* ------------------------------------------------------------------ flow */

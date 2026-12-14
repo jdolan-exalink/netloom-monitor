@@ -9,7 +9,7 @@ import {
   type Edge,
   type EdgeProps,
 } from '@xyflow/react'
-import { normalizeLineAngle, sampleSvgPathAtT, type LinkEdgeData } from './mapUtils'
+import { sampleSvgPathAtT, type LinkEdgeData } from './mapUtils'
 import { clamp, formatBpsCompact, formatPercent, utilizationColor } from '../utils/format'
 import '../styles/map-links.css'
 
@@ -50,7 +50,6 @@ export const LinkEdge = memo(function LinkEdge({
   let path = ''
   let labelX = (sourceX + targetX) / 2
   let labelY = (sourceY + targetY) / 2
-  let angle = normalizeLineAngle((Math.atan2(targetY - sourceY, targetX - sourceX) * 180) / Math.PI)
   let pathLen = Math.hypot(targetX - sourceX, targetY - sourceY)
 
   if (parallelCount > 1) {
@@ -67,9 +66,6 @@ export const LinkEdge = memo(function LinkEdge({
     const inv = 1 - t
     labelX = inv * inv * sourceX + 2 * inv * t * cx + t * t * targetX
     labelY = inv * inv * sourceY + 2 * inv * t * cy + t * t * targetY
-    const tx = 2 * inv * (cx - sourceX) + 2 * t * (targetX - cx)
-    const ty = 2 * inv * (cy - sourceY) + 2 * t * (targetY - cy)
-    angle = normalizeLineAngle((Math.atan2(ty, tx) * 180) / Math.PI)
   } else if (routing === 'smoothstep') {
     ;[path, labelX, labelY] = getSmoothStepPath({
       sourceX,
@@ -84,7 +80,6 @@ export const LinkEdge = memo(function LinkEdge({
     if (sampled) {
       labelX = sampled.x
       labelY = sampled.y
-      angle = sampled.angle
       pathLen = sampled.length
     }
   } else if (routing === 'bezier') {
@@ -93,14 +88,12 @@ export const LinkEdge = memo(function LinkEdge({
     if (sampled) {
       labelX = sampled.x
       labelY = sampled.y
-      angle = sampled.angle
       pathLen = sampled.length
     }
   } else {
     ;[path] = getStraightPath({ sourceX, sourceY, targetX, targetY })
     labelX = sourceX + (targetX - sourceX) * labelT
     labelY = sourceY + (targetY - sourceY) * labelT
-    angle = normalizeLineAngle((Math.atan2(targetY - sourceY, targetX - sourceX) * 180) / Math.PI)
   }
 
   const metrics = data?.metrics
@@ -139,10 +132,13 @@ export const LinkEdge = memo(function LinkEdge({
 
   const customName = (data?.link.label ?? '').trim()
   const isVeryShort = pathLen < 95
-  // Macro zoom (<0.45) hides secondary no-traffic labels to eliminate visual clutter.
-  const hideForMacro = zoom < 0.45 && !hasActiveFlow && !down && !highlighted && !blastImpacted
+  // Macro zoom (<0.42) hides idle zero-traffic labels to keep dense maps uncluttered.
+  const hideForMacro = zoom < 0.42 && !hasActiveFlow && !down && !highlighted && !blastImpacted
   const showCompactPill =
     !dimmed && !hideForMacro && showLabel && (down || hasTraffic || (Boolean(customName) && !isVeryShort))
+  const isIdle = hasTraffic && !hasActiveFlow
+  // Gentle inverse-zoom readability boost when zoomed out so labels never turn microscopic.
+  const pillScale = zoom < 0.78 ? Math.min(1.3, 0.78 / Math.max(zoom, 0.45)) : 1
 
   const srcPort = data?.link.source_interface_name || ''
   const dstPort = data?.link.target_interface_name || ''
@@ -155,7 +151,7 @@ export const LinkEdge = memo(function LinkEdge({
       {lineStyle === 'double' ? (
         <BaseEdge id={`${id}-double`} path={path} style={{ stroke: color, strokeWidth: width + 4, opacity: 0.25 }} />
       ) : null}
-      <BaseEdge id={id} path={path} className="link-edge" style={strokeStyle} />
+      <BaseEdge id={id} path={path} className="link-edge" style={strokeStyle} interactionWidth={22} />
       {flowing ? (
         <>
           <BaseEdge
@@ -202,13 +198,19 @@ export const LinkEdge = memo(function LinkEdge({
                 highlighted ? 'is-highlighted' : '',
                 down ? 'is-down' : '',
                 !hasTraffic && !down ? 'is-subtle' : '',
+                isIdle ? 'is-idle' : '',
                 hasActiveFlow ? 'is-active' : '',
               ]
                 .filter(Boolean)
                 .join(' ')}
               style={{
-                transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px) rotate(${angle}deg)`,
-                borderColor: selected || highlighted ? 'var(--accent)' : hasTraffic || down ? color : undefined,
+                transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)${pillScale > 1.01 ? ` scale(${pillScale.toFixed(2)})` : ''}`,
+                borderColor: selected || highlighted ? 'var(--accent)' : hasActiveFlow || down ? color : undefined,
+                cursor: 'pointer',
+              }}
+              onClick={(e) => {
+                e.stopPropagation()
+                data?.onLabelClick?.(id)
               }}
               onMouseEnter={(e) => data?.onLabelHover?.(id, { x: e.clientX, y: e.clientY })}
               onMouseMove={(e) => data?.onLabelHover?.(id, { x: e.clientX, y: e.clientY })}
@@ -226,9 +228,9 @@ export const LinkEdge = memo(function LinkEdge({
                   <>
                     <span className="link-pill-dot" style={{ background: color }} />
                     <span className="link-pill-rate mono">
-                      ↓{formatBpsCompact(rx)}
+                      <span className="link-pill-rx">↓{formatBpsCompact(rx)}</span>
                       <span className="link-pill-sep">·</span>
-                      ↑{formatBpsCompact(tx)}
+                      <span className="link-pill-tx">↑{formatBpsCompact(tx)}</span>
                     </span>
                     {utilization >= 5 ? (
                       <span className="link-pill-util mono" style={{ color }}>
@@ -238,7 +240,7 @@ export const LinkEdge = memo(function LinkEdge({
                   </>
                 )
               ) : (
-                <span className="link-pill-name">{truncateLabel(customName, 12)}</span>
+                <span className="link-pill-name">{truncateLabel(customName, 14)}</span>
               )}
             </div>
           ) : null}

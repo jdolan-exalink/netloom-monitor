@@ -395,38 +395,65 @@ def run_fixture(args: argparse.Namespace) -> int:
 
 
 def run_live(args: argparse.Namespace) -> int:
-    config = load_config()
-    if not config:
-        raise SystemExit(
-            "no live configuration: run the setup wizard (stored credential), "
-            "or set ATTACKMAP_MIKROTIK_HOST, or provide ATTACKMAP_CONFIG"
-        )
-    try:
-        validate_live_config(config)
-    except SystemExit as exc:
-        # The credential exists but no inventory device is pinned yet: the
-        # Dude import (wizard step) creates the device and bindVaultDevice
-        # pins it. Keep waiting instead of crash-looping.
-        if "device_id" in str(exc) and args.loop:
-            logging.getLogger("attackmap-worker").warning(
-                "waiting for a device binding (run the Dude import in the "
-                "setup wizard): %s",
-                exc,
-            )
+    log = logging.getLogger("attackmap-worker")
+    announced_standby = False
+
+    while True:
+        try:
+            config = load_config()
+        except Exception as exc:  # noqa: BLE001
+            if not args.loop:
+                raise
+            log.warning("could not load live configuration from core, retrying in 30s: %s", exc)
             time.sleep(30)
-            return run_live(args)
-        raise
-    worker, interval = build_live(config)
-    if args.loop:
-        asyncio.run(worker.run_forever(interval=interval))
+            continue
+
+        if not config:
+            if not args.loop:
+                raise SystemExit(
+                    "no live configuration: run the setup wizard (stored credential), "
+                    "or set ATTACKMAP_MIKROTIK_HOST, or provide ATTACKMAP_CONFIG"
+                )
+            if not announced_standby:
+                log.info(
+                    "attackmap standby: waiting for MikroTik or OPNsense credentials "
+                    "(configure from Setup or Device → MikroTik); checking every 30s"
+                )
+                announced_standby = True
+            time.sleep(30)
+            continue
+
+        try:
+            validate_live_config(config)
+        except SystemExit as exc:
+            # The credential exists but no inventory device is pinned yet: keep
+            # waiting in standby instead of crash-looping.
+            if "device_id" in str(exc) and args.loop:
+                log.warning(
+                    "waiting for a device binding (run the Dude import or link a device): %s",
+                    exc,
+                )
+                time.sleep(30)
+                continue
+            raise
+
+        announced_standby = False
+        worker, interval = build_live(config)
+        if args.loop:
+            try:
+                asyncio.run(worker.run_forever(interval=interval))
+                return 0
+            except Exception as exc:  # noqa: BLE001
+                log.warning("live worker loop interrupted, restarting in 15s: %s", exc)
+                time.sleep(15)
+                continue
+
+        async def once():
+            return await worker.poll_once()
+
+        count = asyncio.run(once())
+        logging.info("live poll complete: %d events ingested", count)
         return 0
-
-    async def once():
-        return await worker.poll_once()
-
-    count = asyncio.run(once())
-    logging.info("live poll complete: %d events ingested", count)
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

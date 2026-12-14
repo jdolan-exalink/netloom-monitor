@@ -4,6 +4,7 @@ import type { MapData } from '../api/types'
 import { safeImageSrc } from '../flow/mapUtils'
 import { useT } from '../i18n'
 import { Icon } from './Icons'
+import { PopupCloseButton } from './PopupCloseButton'
 
 interface Props {
   map: MapData
@@ -30,11 +31,19 @@ const VARIANTS = [
  */
 export function MapSettingsDialog({ map, showGrid, snapEnabled, onClose, onSaved, onSettingsChange, onDeleted }: Props) {
   const t = useT()
-  const background = (map.background ?? {}) as { variant?: string; color?: string; image?: string }
+  const background = (map.background ?? {}) as {
+    variant?: string
+    color?: string
+    image?: string
+    opacity?: number
+    size?: 'contain' | 'cover' | 'auto'
+  }
   const [name, setName] = useState(map.name)
   const [variant, setVariant] = useState(background.variant ?? 'dots')
   const [color, setColor] = useState(background.color ?? '')
   const [image, setImage] = useState(background.image ?? '')
+  const [opacity, setOpacity] = useState(String(background.opacity ?? 0.35))
+  const [size, setSize] = useState<'contain' | 'cover' | 'auto'>(background.size ?? 'contain')
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
@@ -55,7 +64,13 @@ export function MapSettingsDialog({ map, showGrid, snapEnabled, onClose, onSaved
     try {
       await api.updateMap(map.id, {
         name: name.trim(),
-        background: { variant, color: color || undefined, image: image.trim() || undefined },
+        background: {
+          variant,
+          color: color || undefined,
+          image: image.trim() || undefined,
+          opacity: Math.min(1, Math.max(0.05, Number(opacity) || 0.35)),
+          size,
+        },
       })
       onSaved()
     } catch (err) {
@@ -88,9 +103,7 @@ export function MapSettingsDialog({ map, showGrid, snapEnabled, onClose, onSaved
             <h2>{t('Configuración del mapa')}</h2>
             <p>{t('Apariencia y comportamiento del lienzo.')}</p>
           </div>
-          <button className="icon-button" onClick={onClose} aria-label={t('Cerrar')}>
-            <Icon name="close" />
-          </button>
+          <PopupCloseButton onClick={onClose} />
         </div>
 
         {error ? <div className="form-error">{error}</div> : null}
@@ -122,10 +135,63 @@ export function MapSettingsDialog({ map, showGrid, snapEnabled, onClose, onSaved
             <input type="color" value={color || '#0b1220'} onChange={(event) => setColor(event.target.value)} />
           </label>
           <label className="field">
-            <span>{t('Imagen de fondo (opcional)')}</span>
-            <input value={image} placeholder="https://…" onChange={(event) => setImage(event.target.value)} />
+            <span>{t('Subir mapa / imagen de fondo')}</span>
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(event) => {
+                const file = event.target.files?.[0]
+                if (!file) return
+                if (file.size > 4 * 1024 * 1024) {
+                  setError(t('La imagen de fondo supera 4 MB; comprimila antes de subirla.'))
+                  return
+                }
+                const reader = new FileReader()
+                reader.onload = () => {
+                  if (typeof reader.result === 'string') {
+                    setImage(reader.result)
+                    setError('')
+                  }
+                }
+                reader.readAsDataURL(file)
+              }}
+            />
           </label>
         </div>
+        <div className="form-grid">
+          <label className="field">
+            <span>{t('O URL de imagen de fondo')}</span>
+            <input value={image} placeholder="https://…" onChange={(event) => setImage(event.target.value)} />
+          </label>
+          <label className="field">
+            <span>{t('Ajuste de imagen')}</span>
+            <select value={size} onChange={(e) => setSize(e.target.value as 'contain' | 'cover' | 'auto')}>
+              <option value="contain">{t('Ajustar completa (Contain)')}</option>
+              <option value="cover">{t('Cubrir lienzo (Cover)')}</option>
+              <option value="auto">{t('Tamaño original')}</option>
+            </select>
+          </label>
+        </div>
+        {image.trim() ? (
+          <div className="form-grid">
+            <label className="field">
+              <span>{t('Opacidad del mapa de fondo')} ({Math.round((Number(opacity) || 0.35) * 100)}%)</span>
+              <input
+                type="range"
+                min={0.05}
+                max={1}
+                step={0.05}
+                value={opacity}
+                onChange={(event) => setOpacity(event.target.value)}
+              />
+            </label>
+            <div className="field" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="button ghost small" onClick={() => setImage('')}>
+                {t('Quitar imagen de fondo')}
+              </button>
+            </div>
+          </div>
+        ) : null}
         {imageProblem ? <div className="hint">{t('URL rechazada: se permite http(s) o data:image.')}</div> : null}
 
         <div className="field">

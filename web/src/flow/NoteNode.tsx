@@ -12,6 +12,8 @@ export const NoteNode = memo(function NoteNode({ data, selected }: NodeProps<Nod
       ) : null}
       <Handle id="left" type="source" position={Position.Left} className="node-handle" />
       <Handle id="right" type="source" position={Position.Right} className="node-handle" />
+      <Handle id="top" type="source" position={Position.Top} className="node-handle" />
+      <Handle id="bottom" type="source" position={Position.Bottom} className="node-handle" />
       <span>{text || 'Nota'}</span>
     </div>
   )

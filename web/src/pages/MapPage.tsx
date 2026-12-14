@@ -12,7 +12,7 @@ import {
   type Viewport,
 } from '@xyflow/react'
 import { api } from '../api/client'
-import type { DiagnosticResult, MapElement, MapSnapshotResponse, MapSummary, MapView } from '../api/types'
+import type { DiagnosticResult, InternetProbeSample, MapElement, MapSnapshotResponse, MapSummary, MapView, SuggestedLink, VPNService, WanLiveSample, WiFiController } from '../api/types'
 import { useAuth } from '../auth/AuthContext'
 import { AddDeviceDialog } from '../components/AddDeviceDialog'
 import { PageHeader } from '../components/AppShell'
@@ -25,9 +25,14 @@ import { DiagnosticModal, MapContextMenu, type ContextMenuItem } from '../compon
 import { MapSettingsDialog } from '../components/MapSettingsDialog'
 import { MapTimeMachine } from '../components/MapTimeMachine'
 import { MapToolsDrawer, type MapBookmark } from '../components/MapToolsDrawer'
+import { MapVpnDrawer, VpnKpiCard, VpnNetworkHoverCard, matchVpnServicesToMapDevices } from '../components/MapVpnDrawer'
+import { MapWifiDrawer, matchWifiToMapDevices } from '../components/MapWifiDrawer'
+import { MapWanWidget, WanKpiCard, WanNetworkHoverCard } from '../components/MapWanWidget'
+import { isVpnNetworkElement } from '../flow/NetworkNode'
 import { DeviceHoverCard } from '../components/DeviceHoverCard'
 import { DeviceInspector } from '../components/DeviceInspector'
 import { LinkHoverCard } from '../components/LinkHoverCard'
+import { PopupCloseButton } from '../components/PopupCloseButton'
 import { buildMapExportSVG, computeAutoLayout, tracePathToGateway, type AutoLayoutKind } from '../flow/autoLayout'
 import {
   buildClusteredGraph,
@@ -64,6 +69,7 @@ import {
   type AddableElementKind,
   type AlignMode,
   type CardDensity,
+  computeOptimalHandles,
   type ClipboardPayload,
   type DeviceNodeData,
   type DistributeAxis,
@@ -138,16 +144,43 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || element.isContentEditable === true
 }
 
-export function MapPage() {
+function vpnGatewayDeviceIdsForServices(
+  services: VPNService[],
+  mapDevices: NonNullable<MapElement['device']>[],
+): string[] {
+  const ids = new Set<string>()
+  for (const svc of services) {
+    if (svc.device_id) {
+      ids.add(svc.device_id)
+      continue
+    }
+    const re =
+      svc.kind === 'netbird'
+        ? /\bnetbird\b/i
+        : svc.kind === 'netloom'
+          ? /\bnetloom\b/i
+          : svc.kind === 'opnsense_wg'
+            ? /\bopnsense\b/i
+            : null
+    if (!re) continue
+    for (const d of mapDevices) {
+      if (re.test(`${d.name} ${d.hostname ?? ''}`)) ids.add(d.id)
+    }
+  }
+  return [...ids]
+}
+
+export function MapPage({ overrideMapId }: { overrideMapId?: string } = {}) {
   return (
     <ReactFlowProvider>
-      <MapPageInner />
+      <MapPageInner overrideMapId={overrideMapId} />
     </ReactFlowProvider>
   )
 }
 
-function MapPageInner() {
-  const { mapId = '' } = useParams()
+function MapPageInner({ overrideMapId }: { overrideMapId?: string }) {
+  const params = useParams()
+  const mapId = overrideMapId || params.mapId || ''
   const navigate = useNavigate()
   const { subscribe, status: realtimeStatus } = useRealtime()
   const { canWrite } = useAuth()
@@ -188,6 +221,8 @@ function MapPageInner() {
     return saved === 'smoothstep' || saved === 'straight' ? saved : 'bezier'
   })
   const [hoveredDevice, setHoveredDevice] = useState<{ nodeId: string; x: number; y: number } | null>(null)
+  const [hoveredVpnNode, setHoveredVpnNode] = useState<{ nodeId: string; x: number; y: number } | null>(null)
+  const [hoveredWanNode, setHoveredWanNode] = useState<{ nodeId: string; x: number; y: number } | null>(null)
   const [hoveredLink, setHoveredLink] = useState<{ edgeId: string; x: number; y: number } | null>(null)
   const [viewKind, setViewKind] = useState<'logical' | 'geo'>('logical')
   const [searchOpen, setSearchOpen] = useState(false)
@@ -218,6 +253,34 @@ function MapPageInner() {
   const [snapshot, setSnapshot] = useState<MapSnapshotResponse | null>(null)
   const [toolsDrawerOpen, setToolsDrawerOpen] = useState(false)
   const [bookmarks, setBookmarks] = useState<MapBookmark[]>([])
+  const [vpnServices, setVpnServices] = useState<VPNService[]>([])
+  const [vpnDrawerOpen, setVpnDrawerOpen] = useState(false)
+  const [selectedVpnId, setSelectedVpnId] = useState<string | null>(null)
+  const [wifiControllers, setWifiControllers] = useState<WiFiController[]>([])
+  const [wifiDrawerOpen, setWifiDrawerOpen] = useState(false)
+  const [wifiDrawerAp, setWifiDrawerAp] = useState<{ apMac?: string; apName?: string } | null>(null)
+  const [selectedWanId, setSelectedWanId] = useState<string | null>(null)
+  const [wanModalOpen, setWanModalOpen] = useState(false)
+  const [wanModalAdd, setWanModalAdd] = useState(false)
+  const [openMenu, setOpenMenu] = useState<'view' | 'more' | null>(null)
+  const menuAreaRef = useRef<HTMLDivElement | null>(null)
+  const [wanLiveByIface, setWanLiveByIface] = useState<Record<string, WanLiveSample>>({})
+  const [internetProbe, setInternetProbe] = useState<InternetProbeSample | null>(null)
+  const [wanLiveTick, setWanLiveTick] = useState(0)
+  const [canvasTool, setCanvasTool] = useState<'select' | 'pan'>('select')
+  const [spacePan, setSpacePan] = useState(false)
+  const [propertyId, setPropertyId] = useState<string | null>(null)
+  const [editDirty, setEditDirty] = useState(false)
+  const [exitEditConfirmOpen, setExitEditConfirmOpen] = useState(false)
+  const editDirtyRef = useRef(false)
+  const editBaselineRef = useRef<Positions | null>(null)
+  const editSizesBaselineRef = useRef<Record<string, { x: number; y: number; width: number; height: number }>>({})
+  const editResizedIdsRef = useRef<Set<string>>(new Set())
+  const [autoDiscoverOpen, setAutoDiscoverOpen] = useState(false)
+  const [autoDiscoverScanning, setAutoDiscoverScanning] = useState(false)
+  const [autoDiscoverItems, setAutoDiscoverItems] = useState<SuggestedLink[]>([])
+  const [autoDiscoverScanned, setAutoDiscoverScanned] = useState<number | null>(null)
+  const [autoDiscoverBusy, setAutoDiscoverBusy] = useState(false)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const t = useT()
 
@@ -240,6 +303,7 @@ function MapPageInner() {
   viewRef.current = view
   modeRef.current = mode
   selectedRef.current = selectedIds
+  editDirtyRef.current = editDirty
 
   const loadMap = useCallback(
     async (silent = false) => {
@@ -249,7 +313,18 @@ function MapPageInner() {
         const data = await api.map(mapId)
         skipReload.current = true
         setView(data)
-        setNodes(toFlowNodes(data, modeRef.current, density))
+        const freshNodes = toFlowNodes(data, modeRef.current, density)
+        if (silent && modeRef.current === 'edit' && editDirtyRef.current && nodesRef.current.length > 0) {
+          const prevPos = new Map(nodesRef.current.map((n) => [n.id, n.position]))
+          setNodes(
+            freshNodes.map((n) => {
+              const staged = prevPos.get(n.id)
+              return staged ? { ...n, position: staged } : n
+            }),
+          )
+        } else {
+          setNodes(freshNodes)
+        }
         setEdges(toFlowEdges(data))
         setError('')
       } catch (err) {
@@ -269,6 +344,65 @@ function MapPageInner() {
   useEffect(() => {
     void loadMap()
   }, [loadMap])
+
+  useEffect(() => {
+    if (!openMenu) return
+    const onDown = (e: MouseEvent) => {
+      if (menuAreaRef.current && !menuAreaRef.current.contains(e.target as globalThis.Node)) {
+        setOpenMenu(null)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null)
+    }
+    document.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [openMenu])
+
+  useEffect(() => {
+    if (!exitEditConfirmOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExitEditConfirmOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [exitEditConfirmOpen])
+
+  const loadVpns = useCallback(async () => {
+    try {
+      const { items } = await api.vpnServices()
+      setVpnServices(items ?? [])
+    } catch {
+      // Keep the map usable if VPN listing fails or role cannot read it.
+    }
+  }, [])
+
+  const loadWifi = useCallback(async () => {
+    try {
+      const { items } = await api.wifiControllers()
+      setWifiControllers(items ?? [])
+    } catch {
+      // Keep the map usable if WiFi listing fails.
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadVpns()
+    void loadWifi()
+  }, [loadVpns, loadWifi])
+
+  useEffect(
+    () =>
+      subscribe('', (message) => {
+        if (message.type === 'vpn.service') void loadVpns()
+        if (message.type === 'wifi.updated') void loadWifi()
+      }),
+    [subscribe, loadVpns, loadWifi],
+  )
 
   // Load map hierarchy list (for quick nested map navigation) and per-map bookmarks.
   useEffect(() => {
@@ -446,6 +580,11 @@ function MapPageInner() {
   const applyPositions = useCallback(
     (positions: Positions) => {
       setLocalPositions(positions)
+      if (modeRef.current === 'edit') {
+        setEditDirty(true)
+        setSaveState('idle')
+        return
+      }
       const updates = Object.entries(positions).map(([id, position]) => ({ id, x: position.x, y: position.y }))
       if (updates.length > 0) {
         setSaveState('saving')
@@ -460,6 +599,112 @@ function MapPageInner() {
     },
     [mapId, setLocalPositions],
   )
+
+  const enterEditMode = useCallback(() => {
+    editBaselineRef.current = snapshotPositions(nodesRef.current)
+    const sizeSnap: Record<string, { x: number; y: number; width: number; height: number }> = {}
+    for (const n of nodesRef.current) {
+      const w = Number(n.measured?.width ?? n.style?.width ?? 0)
+      const h = Number(n.measured?.height ?? n.style?.height ?? 0)
+      sizeSnap[n.id] = { x: n.position.x, y: n.position.y, width: w, height: h }
+    }
+    editSizesBaselineRef.current = sizeSnap
+    editResizedIdsRef.current = new Set()
+    setExitEditConfirmOpen(false)
+    setEditDirty(false)
+    setCanvasTool('select')
+    setMode('edit')
+  }, [])
+
+  const commitEditMode = useCallback(async () => {
+    const current = snapshotPositions(nodesRef.current)
+    const base = editBaselineRef.current
+    const updates: Array<{ id: string; x: number; y: number }> = []
+    for (const [id, pos] of Object.entries(current)) {
+      const prev = base?.[id]
+      if (!prev || Math.round(prev.x) !== Math.round(pos.x) || Math.round(prev.y) !== Math.round(pos.y)) {
+        updates.push({ id, x: pos.x, y: pos.y })
+      }
+    }
+    if (updates.length > 0) {
+      setSaveState('saving')
+      try {
+        await api.saveLayout(mapId, updates, clientId)
+        setSaveState('saved')
+      } catch (err) {
+        setSaveState('error')
+        setError(err instanceof Error ? err.message : t('No se pudo guardar el diseño'))
+        return
+      }
+    } else {
+      setSaveState('saved')
+    }
+    editBaselineRef.current = null
+    editSizesBaselineRef.current = {}
+    editResizedIdsRef.current = new Set()
+    setExitEditConfirmOpen(false)
+    setEditDirty(false)
+    setLinkDraft({ active: false, sourceId: null })
+    setMode('operation')
+  }, [mapId, t])
+
+  const cancelEditMode = useCallback(() => {
+    if (editBaselineRef.current) {
+      setLocalPositions(editBaselineRef.current)
+    }
+    const resizedIds = [...editResizedIdsRef.current]
+    const sizeBase = editSizesBaselineRef.current
+    if (resizedIds.length > 0) {
+      setNodes((current) =>
+        current.map((node) => {
+          const orig = sizeBase[node.id]
+          if (!orig || !editResizedIdsRef.current.has(node.id)) return node
+          return {
+            ...node,
+            position: { x: orig.x, y: orig.y },
+            style: { ...node.style, width: orig.width, height: orig.height },
+          }
+        }),
+      )
+      for (const id of resizedIds) {
+        const orig = sizeBase[id]
+        if (orig && orig.width > 10 && orig.height > 10) {
+          void api
+            .patchElement(mapId, id, {
+              x: Math.round(orig.x),
+              y: Math.round(orig.y),
+              width: Math.round(orig.width),
+              height: Math.round(orig.height),
+            })
+            .catch(() => undefined)
+        }
+      }
+    }
+    editBaselineRef.current = null
+    editSizesBaselineRef.current = {}
+    editResizedIdsRef.current = new Set()
+    setExitEditConfirmOpen(false)
+    setEditDirty(false)
+    setSelectedIds(new Set())
+    setInspectorId(null)
+    setPropertyId(null)
+    setSelectedLink(null)
+    setLinkDraft({ active: false, sourceId: null })
+    setSaveState('idle')
+    setMode('operation')
+  }, [mapId, setLocalPositions, setNodes])
+
+  const requestExitEditMode = useCallback(() => {
+    if (modeRef.current !== 'edit') {
+      setMode('operation')
+      return
+    }
+    if (editDirtyRef.current) {
+      setExitEditConfirmOpen(true)
+      return
+    }
+    cancelEditMode()
+  }, [cancelEditMode])
 
   const undo = useCallback(() => {
     const previous = history.current.pop()
@@ -499,32 +744,32 @@ function MapPageInner() {
   )
 
   const saveDragged = useCallback(
-    (node: Node) => {
+    (node: Node, draggedNodes: Node[] = []) => {
       if (mode !== 'edit') return
-      const updates: Array<{ id: string; x: number; y: number }> = [
-        { id: node.id, x: node.position.x, y: node.position.y },
-      ]
+      const movedMap = new Map<string, { id: string; x: number; y: number }>()
+      const batch = draggedNodes.length > 0 ? draggedNodes : [node]
+      for (const n of batch) {
+        movedMap.set(n.id, { id: n.id, x: n.position.x, y: n.position.y })
+      }
+      if (!movedMap.has(node.id)) {
+        movedMap.set(node.id, { id: node.id, x: node.position.x, y: node.position.y })
+      }
       if (isGroupNode(node) && groupDrag.current?.id === node.id) {
         const dx = node.position.x - groupDrag.current.x
         const dy = node.position.y - groupDrag.current.y
         for (const member of groupDrag.current.members) {
-          updates.push({ id: member.id, x: member.x + dx, y: member.y + dy })
+          movedMap.set(member.id, { id: member.id, x: member.x + dx, y: member.y + dy })
         }
       }
       groupDrag.current = null
+      const updates = Array.from(movedMap.values())
       const positions: Positions = {}
       for (const update of updates) positions[update.id] = { x: update.x, y: update.y }
       setLocalPositions(positions)
-      setSaveState('saving')
-      api
-        .saveLayout(mapId, updates, clientId)
-        .then(() => setSaveState('saved'))
-        .catch((err: Error) => {
-          setSaveState('error')
-          setError(err.message)
-        })
+      setEditDirty(true)
+      setSaveState('idle')
     },
-    [mapId, mode, setLocalPositions],
+    [mode, setLocalPositions],
   )
 
   // Dragging a group moves its members with it. The extra position changes are
@@ -541,9 +786,23 @@ function MapPageInner() {
         if (change.type === 'dimensions' && change.resizing === false && change.dimensions) {
           const { width, height } = change.dimensions
           if (width > 10 && height > 10) {
-            void api
-              .patchElement(mapId, change.id, { width: Math.round(width), height: Math.round(height) })
-              .catch(() => undefined)
+            const posChange = changes.find(
+              (c): c is Extract<NodeChange<MapNode>, { type: 'position' }> =>
+                c.type === 'position' && c.id === change.id && Boolean(c.position),
+            )
+            const curNode = nodesRef.current.find((item) => item.id === change.id)
+            const pos = posChange?.position ?? curNode?.position
+            const patch: Record<string, unknown> = {
+              width: Math.round(width),
+              height: Math.round(height),
+            }
+            if (pos) {
+              patch.x = Math.round(pos.x)
+              patch.y = Math.round(pos.y)
+            }
+            editResizedIdsRef.current.add(change.id)
+            setEditDirty(true)
+            void api.patchElement(mapId, change.id, patch).catch(() => undefined)
           }
           continue
         }
@@ -746,7 +1005,7 @@ function MapPageInner() {
   /* ------------------------------------------------------- element editing */
 
   const addDecor = useCallback(
-    async (kind: AddableElementKind) => {
+    async (kind: AddableElementKind, shapePreset?: string) => {
       if (mode !== 'edit' || !mapId) return
       const rect = canvasRef.current?.getBoundingClientRect()
       const center = flowRef.current?.screenToFlowPosition
@@ -757,11 +1016,35 @@ function MapPageInner() {
         : { x: 0, y: 0 }
       setSaveState('saving')
       try {
-        const body = defaultElementRequest(kind, { x: Math.round(center.x - 120), y: Math.round(center.y - 60) })
+        const body = defaultElementRequest(kind, { x: Math.round(center.x - 130), y: Math.round(center.y - 80) })
+        if (kind === 'shape' && shapePreset) {
+          const shapeLabels: Record<string, string> = {
+            rounded: t('Cuadro'),
+            rect: t('Recuadro'),
+            zone: t('Zona / Sector'),
+            ellipse: t('Círculo'),
+            cloud: t('Nube'),
+            star: t('Estrella'),
+            diamond: t('Rombo'),
+            hexagon: t('Hexágono'),
+          }
+          body.label = shapeLabels[shapePreset] ?? body.label
+          if (shapePreset === 'zone') {
+            body.width = 360
+            body.height = 220
+          }
+          body.config = {
+            ...((body.config as Record<string, unknown> | undefined) ?? {}),
+            shape: shapePreset,
+            fillOpacity: shapePreset === 'zone' ? 0.12 : 0.18,
+            borderStyle: shapePreset === 'zone' ? 'dashed' : 'solid',
+          }
+        }
         const created = await api.addElement(mapId, body)
         setSaveState('saved')
         await loadMap(true)
         setNodes((current) => current.map((node) => ({ ...node, selected: node.id === created.id })))
+        setPropertyId(created.id)
       } catch (err) {
         setSaveState('error')
         setError(err instanceof Error ? err.message : t('No se pudo agregar el elemento'))
@@ -993,6 +1276,26 @@ function MapPageInner() {
         }
       }
       if (modeRef.current !== 'edit' || isTypingTarget(event.target)) return
+      if (!modifier && event.code === 'Space') {
+        event.preventDefault()
+        setSpacePan(true)
+        return
+      }
+      if (!modifier && key === 'v') {
+        event.preventDefault()
+        setCanvasTool('select')
+        return
+      }
+      if (!modifier && key === 'h') {
+        event.preventDefault()
+        setCanvasTool('pan')
+        return
+      }
+      if (modifier && key === 's') {
+        event.preventDefault()
+        void commitEditMode()
+        return
+      }
       if (modifier && key === 'c') {
         event.preventDefault()
         copySelectionNow()
@@ -1022,6 +1325,7 @@ function MapPageInner() {
         setSelectedIds(new Set())
         setSelectedLink(null)
         setInspectorId(null)
+        setPropertyId(null)
         return
       }
       if (key === 'delete' || key === 'backspace') {
@@ -1029,9 +1333,19 @@ function MapPageInner() {
         void deleteSelection()
       }
     }
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === 'Space') setSpacePan(false)
+    }
+    const onBlur = () => setSpacePan(false)
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [applyBookmark, bookmarks, canWrite, clipboard, copySelectionNow, deleteSelection, duplicateSelection, fit, pasteNow, redo, undo])
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [applyBookmark, bookmarks, canWrite, clipboard, commitEditMode, copySelectionNow, deleteSelection, duplicateSelection, fit, pasteNow, redo, undo])
 
   // Realtime updates: metrics, device state, security and cross-client map edits.
   useEffect(() => {
@@ -1086,14 +1400,13 @@ function MapPageInner() {
     [selectedLink, view],
   )
 
-  // Exactly one non-device element selected → its property panel.
+  // Explicit popup editor for non-device elements (opened on create, double-click, or "Editar").
   const propertyElement = useMemo(() => {
-    if (inspectorId || selectedIds.size !== 1) return null
-    const id = [...selectedIds][0]
-    const element = view?.elements.find((item) => item.id === id)
+    if (!propertyId || inspectorId || vpnDrawerOpen) return null
+    const element = view?.elements.find((item) => item.id === propertyId)
     if (!element || element.kind === 'device') return null
     return element
-  }, [inspectorId, selectedIds, view])
+  }, [inspectorId, propertyId, view, vpnDrawerOpen])
 
   const selectedGroupId = useMemo(() => {
     if (selectedIds.size !== 1) return null
@@ -1220,6 +1533,10 @@ function MapPageInner() {
 
   function onNodeDoubleClick(node: Node) {
     if (node.type === 'portal' && view) {
+      if (mode === 'edit') {
+        setPropertyId(node.id)
+        return
+      }
       const element = view.elements.find((item) => item.id === node.id)
       const target = element?.config.target_map_id
       if (typeof target === 'string' && target) navigate(`/maps/${target}`)
@@ -1231,6 +1548,10 @@ function MapPageInner() {
       return
     }
     if (node.type === 'device') {
+      if (mode === 'edit') {
+        setInspectorId(node.id)
+        return
+      }
       const data = node.data as DeviceNodeData
       const hasBranch = (data.leafCount ?? 0) >= 1 || (data.clusteredCount ?? 0) > 0
       if (hasBranch) {
@@ -1238,7 +1559,9 @@ function MapPageInner() {
         return
       }
       setInspectorId(node.id)
+      return
     }
+    setPropertyId(node.id)
   }
 
   const openNodeContextMenu = useCallback(
@@ -1438,14 +1761,19 @@ function MapPageInner() {
         items.push(
           {
             id: 'layout-h',
-            label: t('Ordenar por jerarquía (sin superponer)'),
+            label: t('Auto-ajuste: Árbol'),
             dividerBefore: true,
             onClick: () => runAutoLayout('hierarchical'),
           },
           {
-            id: 'layout-lr',
-            label: t('Ordenar horizontal (Izq → Der)'),
-            onClick: () => runAutoLayout('hierarchical-lr'),
+            id: 'layout-star',
+            label: t('Auto-ajuste: Estrella'),
+            onClick: () => runAutoLayout('star'),
+          },
+          {
+            id: 'layout-grid',
+            label: t('Auto-ajuste: Grilla limpia'),
+            onClick: () => runAutoLayout('grid'),
           },
           {
             id: 'layout-deoverlap',
@@ -1492,6 +1820,324 @@ function MapPageInner() {
     },
     [focusNode, handleExpandCluster],
   )
+
+  const mapDevices = useMemo(
+    () =>
+      (view?.elements ?? [])
+        .filter((e): e is MapElement & { device: NonNullable<MapElement['device']> } => e.kind === 'device' && Boolean(e.device))
+        .map((e) => e.device),
+    [view],
+  )
+
+  const vpnBindings = useMemo(
+    () => matchVpnServicesToMapDevices(vpnServices, mapDevices),
+    [vpnServices, mapDevices],
+  )
+
+  const wifiByDeviceId = useMemo(
+    () => matchWifiToMapDevices(wifiControllers, mapDevices),
+    [wifiControllers, mapDevices],
+  )
+
+  const totalWifiClients = useMemo(
+    () => wifiControllers.reduce((acc, c) => acc + (c.clients_online || 0), 0),
+    [wifiControllers],
+  )
+
+  const openWifiForDevice = useCallback(
+    (deviceId: string) => {
+      const summary = wifiByDeviceId.get(deviceId)
+      setInspectorId(null)
+      setSelectedLink(null)
+      setVpnDrawerOpen(false)
+      setWifiDrawerAp(summary ? { apMac: summary.apMac, apName: summary.apName } : null)
+      setWifiDrawerOpen(true)
+    },
+    [wifiByDeviceId],
+  )
+
+  const vpnByDeviceId = useMemo(() => {
+    const out = new Map<string, NonNullable<DeviceNodeData['vpn']>>()
+    for (const binding of vpnBindings) {
+      if (!binding.device) continue
+      const existing = out.get(binding.device.id)
+      const hasErr = binding.service.last_status === 'error'
+      if (existing) {
+        existing.services.push(binding.service)
+        existing.online += binding.service.peers_online
+        existing.total += binding.service.peers_total
+        existing.hasError = existing.hasError || hasErr
+      } else {
+        out.set(binding.device.id, {
+          services: [binding.service],
+          online: binding.service.peers_online,
+          total: binding.service.peers_total,
+          hasError: hasErr,
+        })
+      }
+    }
+    return out
+  }, [vpnBindings])
+
+  // Live VPN throughput (bps) per VPN service: prefers real-time map edge
+  // telemetry on the VPN's linked/auto-matched gateway device(s) (e.g.
+  // netbird-server + netbird-router), falling back to backend poller rates.
+  const vpnBandwidthById = useMemo(() => {
+    const devElementIds = new Map<string, string>()
+    for (const n of nodes) {
+      if (n.type === 'device') {
+        devElementIds.set((n.data as DeviceNodeData).device.id, n.id)
+      }
+    }
+    const edgeRateForDevice = (deviceId: string): { rx: number; tx: number; has: boolean } => {
+      const elId = devElementIds.get(deviceId)
+      if (!elId) return { rx: 0, tx: 0, has: false }
+      let rx = 0
+      let tx = 0
+      let has = false
+      for (const e of edges) {
+        if (e.source !== elId && e.target !== elId) continue
+        const m = (e.data as LinkEdgeData | undefined)?.metrics
+        if (!m || m.status === 'down') continue
+        if (m.rx_bps > 0 || m.tx_bps > 0 || m.recorded_at) {
+          rx += m.rx_bps || 0
+          tx += m.tx_bps || 0
+          has = true
+        }
+      }
+      return { rx, tx, has }
+    }
+
+    const out = new Map<string, { rxBps: number; txBps: number; hasBandwidth: boolean }>()
+    for (const svc of vpnServices) {
+      let rxBps = 0
+      let txBps = 0
+      let hasBandwidth = false
+
+      // 1) Live real-time interface rate on linked or matching gateway device(s).
+      const candidateDevices = svc.device_id
+        ? mapDevices.filter((d) => d.id === svc.device_id)
+        : svc.kind === 'netbird'
+          ? mapDevices.filter((d) => /\bnetbird\b/i.test(`${d.name} ${d.hostname ?? ''}`))
+          : svc.kind === 'netloom'
+            ? mapDevices.filter((d) => /\bnetloom\b/i.test(`${d.name} ${d.hostname ?? ''}`))
+            : svc.kind === 'opnsense_wg'
+              ? mapDevices.filter((d) => /\bopnsense\b/i.test(`${d.name} ${d.hostname ?? ''}`))
+              : []
+
+      for (const d of candidateDevices) {
+        const rate = edgeRateForDevice(d.id)
+        if (rate.has) {
+          rxBps += rate.rx
+          txBps += rate.tx
+          hasBandwidth = true
+        }
+      }
+
+      // 2) Fallback to backend-computed VPN counter or host interface rate.
+      if (!hasBandwidth && svc.capabilities) {
+        const capRx = Number(svc.capabilities.rx_bps)
+        const capTx = Number(svc.capabilities.tx_bps)
+        if (Boolean(svc.capabilities.has_bandwidth) || capRx > 0 || capTx > 0) {
+          rxBps = Number.isFinite(capRx) ? capRx : 0
+          txBps = Number.isFinite(capTx) ? capTx : 0
+          hasBandwidth = true
+        }
+      }
+
+      out.set(svc.id, { rxBps, txBps, hasBandwidth })
+    }
+    return out
+  }, [edges, mapDevices, nodes, vpnServices])
+
+  const routerElements = useMemo(
+    () =>
+      (view?.elements ?? [])
+        .filter((e): e is MapElement & { device: NonNullable<MapElement['device']> } => e.kind === 'device' && Boolean(e.device))
+        .map((element) => ({ element, device: element.device })),
+    [view],
+  )
+
+  // Auto-discover every WAN / ISP exit on the map (every non-VPN network cloud
+  // linked to a router/device, e.g. Mk Router [ether6-WAN] → Internet, plus any
+  // additional ISP clouds added for Multi-WAN).
+  const { wanList, wanByElementId } = useMemo(() => {
+    const devNodeById = new Map<string, DeviceNodeData>()
+    const netNodes: Array<{ id: string; element: MapElement }> = []
+    for (const n of nodes) {
+      if (n.type === 'device') {
+        devNodeById.set(n.id, n.data as DeviceNodeData)
+      } else if (n.type === 'network') {
+        const el = (n.data as { element?: MapElement }).element
+        if (el && !isVpnNetworkElement(el)) netNodes.push({ id: n.id, element: el })
+      }
+    }
+
+    const list: import('../flow/mapUtils').NetworkNodeWanData[] = []
+    const byEl = new Map<string, import('../flow/mapUtils').NetworkNodeWanData>()
+    let idx = 0
+
+    for (const net of netNodes) {
+      for (const edge of edges) {
+        const isTarget = edge.target === net.id
+        const isSource = edge.source === net.id
+        if (!isTarget && !isSource) continue
+        const peerId = isTarget ? edge.source : edge.target
+        const routerData = devNodeById.get(peerId)
+        if (!routerData) continue
+
+        idx++
+        const edgeData = edge.data as LinkEdgeData | undefined
+        const link = edgeData?.link
+        const metrics = edgeData?.metrics
+        const elCfg = (net.element.config ?? {}) as Record<string, unknown>
+        const linkCfg = (link?.config ?? {}) as Record<string, unknown>
+
+        const explicitProvider =
+          (typeof elCfg.isp_provider === 'string' && elCfg.isp_provider.trim()) ||
+          (typeof linkCfg.isp_provider === 'string' && linkCfg.isp_provider.trim()) ||
+          ''
+        const provider = explicitProvider || net.element.label || link?.label || `ISP ${idx}`
+        const rawRole =
+          (typeof elCfg.wan_role === 'string' && elCfg.wan_role) ||
+          (typeof linkCfg.wan_role === 'string' && linkCfg.wan_role) ||
+          (idx === 1 ? 'primary' : 'backup')
+        const role: 'primary' | 'secondary' | 'backup' =
+          rawRole === 'backup' || rawRole === 'secondary' ? rawRole : 'primary'
+
+        const ifaceId = isTarget ? (link?.source_interface_id ?? null) : (link?.target_interface_id ?? null)
+        const ifaceName =
+          (isTarget ? link?.source_interface_name : link?.target_interface_name) || ''
+        const cfgCapMbps = Number(elCfg.wan_capacity_mbps)
+        const capacityBps =
+          (Number.isFinite(cfgCapMbps) && cfgCapMbps > 0 ? cfgCapMbps * 1_000_000 : 0) ||
+          metrics?.capacity_bps ||
+          Number(linkCfg.capacity_bps) ||
+          1_000_000_000
+
+        const live = !snapshot && ifaceId ? wanLiveByIface[ifaceId] : undefined
+        const rxBps = live?.has_rate ? live.rx_bps : (metrics?.rx_bps ?? 0)
+        const txBps = live?.has_rate ? live.tx_bps : (metrics?.tx_bps ?? 0)
+        const utilization =
+          !live?.has_rate && metrics?.utilization !== undefined && capacityBps === metrics.capacity_bps
+            ? metrics.utilization
+            : capacityBps > 0
+              ? Math.min(100, (Math.max(rxBps, txBps) / capacityBps) * 100)
+              : 0
+        const rawStatus =
+          live && (live.status === 'up' || live.status === 'down')
+            ? live.status
+            : (metrics?.status ?? 'unknown')
+        const status: 'up' | 'down' | 'unknown' =
+          rawStatus === 'up' || rawStatus === 'down' ? rawStatus : 'unknown'
+
+        const entry: import('../flow/mapUtils').NetworkNodeWanData = {
+          provider,
+          role,
+          index: idx,
+          status,
+          routerName: routerData.device.name,
+          routerElementId: peerId,
+          routerDeviceId: routerData.device.id,
+          interfaceId: ifaceId,
+          interfaceName: ifaceName,
+          rxBps,
+          txBps,
+          utilization,
+          capacityBps,
+          recordedAt: live?.has_rate ? live.sampled_at : metrics?.recorded_at,
+          linkId: edge.id,
+          elementId: net.id,
+          routerIsSource: isTarget,
+        }
+        list.push(entry)
+        if (!byEl.has(net.id)) byEl.set(net.id, entry)
+      }
+    }
+    return { wanList: list, wanByElementId: byEl }
+  }, [edges, nodes, snapshot, wanLiveByIface])
+
+  // Collect every bound interface across ALL map links (WAN + inter-device links)
+  // so a single 1-second live SNMP poll drives every link meter on the topology.
+  const allLinkIfaceIdsKey = useMemo(() => {
+    const ids = new Set<string>()
+    for (const edge of edges) {
+      const link = (edge.data as LinkEdgeData | undefined)?.link
+      if (!link) continue
+      if (link.source_interface_id) ids.add(link.source_interface_id)
+      if (link.target_interface_id) ids.add(link.target_interface_id)
+    }
+    return Array.from(ids).sort().join(',')
+  }, [edges])
+
+  // Real-time 1-second SNMP polling loop for ALL bound links (WAN + inter-device).
+  // Pauses automatically in Time Machine or when the browser tab is hidden.
+  useEffect(() => {
+    if (!mapId || !allLinkIfaceIdsKey || snapshot) return
+    const ifaceIds = allLinkIfaceIdsKey.split(',').filter(Boolean)
+    if (ifaceIds.length === 0) return
+
+    let cancelled = false
+    let timerId: number | null = null
+
+    const schedule = (delayMs: number) => {
+      if (cancelled) return
+      timerId = window.setTimeout(() => {
+        void pollOnce()
+      }, delayMs)
+    }
+
+    const pollOnce = async () => {
+      if (cancelled) return
+      if (document.hidden) {
+        schedule(1000)
+        return
+      }
+      const started = performance.now()
+      try {
+        const res = await api.mapLinksLive(mapId, ifaceIds)
+        if (!cancelled) {
+          if (res.internet_probe) {
+            setInternetProbe(res.internet_probe)
+          }
+          if (Array.isArray(res.items) && res.items.length > 0) {
+            setWanLiveByIface((prev) => {
+              const next = { ...prev }
+              let changed = false
+              for (const item of res.items) {
+                if (!item.interface_id) continue
+                if (item.has_rate || item.status === 'up' || item.status === 'down') {
+                  next[item.interface_id] = item
+                  changed = true
+                }
+              }
+              return changed ? next : prev
+            })
+            setWanLiveTick((n) => n + 1)
+          }
+        }
+      } catch {
+        // Ignore transient timeouts; next 1-second cycle retries cleanly.
+      }
+      const elapsed = performance.now() - started
+      schedule(Math.max(200, 1000 - elapsed))
+    }
+
+    const onVisibility = () => {
+      if (!document.hidden && !cancelled) {
+        if (timerId !== null) window.clearTimeout(timerId)
+        void pollOnce()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    void pollOnce()
+
+    return () => {
+      cancelled = true
+      if (timerId !== null) window.clearTimeout(timerId)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [mapId, allLinkIfaceIdsKey, snapshot])
 
   const styledNodes = useMemo(() => {
     const hasHighlight = highlightedNodes.size > 0
@@ -1586,18 +2232,59 @@ function MapPageInner() {
               xrayBadge,
               blastImpacted: blast?.impactedNodes.has(node.id) ?? false,
               blastOrigin: blast?.failedNodeId === node.id,
+              vpn: vpnByDeviceId.get(baseData.device.id),
+              wifi: wifiByDeviceId.get(baseData.device.id),
+              onOpenWifi: openWifiForDevice,
             },
           }
         }
         if (node.type === 'network') {
+          const el = (node.data as { element?: MapElement }).element
+          const isVpnExit = el ? isVpnNetworkElement(el) : false
+          let vpnData: import('../flow/mapUtils').NetworkNodeVpnData | undefined
+          if (isVpnExit && vpnServices.length > 0) {
+            const explicitId = typeof el?.config?.vpn_service_id === 'string' ? el.config.vpn_service_id.trim() : ''
+            const matched = explicitId
+              ? vpnServices.filter((s) => s.id === explicitId)
+              : vpnServices
+            if (matched.length > 0) {
+              const primary = matched.find((s) => s.last_status === 'ok') ?? matched[0]
+              let rxBps = 0
+              let txBps = 0
+              let hasBandwidth = false
+              for (const svc of matched) {
+                const rate = vpnBandwidthById.get(svc.id)
+                if (rate?.hasBandwidth) {
+                  rxBps += rate.rxBps
+                  txBps += rate.txBps
+                  hasBandwidth = true
+                }
+              }
+              vpnData = {
+                services: matched,
+                primary,
+                online: matched.reduce((sum, s) => sum + s.peers_online, 0),
+                total: matched.reduce((sum, s) => sum + s.peers_total, 0),
+                hasError: matched.some((s) => s.last_status === 'error'),
+                rxBytes: matched.reduce((sum, s) => sum + s.rx_bytes, 0),
+                txBytes: matched.reduce((sum, s) => sum + s.tx_bytes, 0),
+                hasTraffic: matched.some((s) => Boolean(s.capabilities?.per_user_traffic)),
+                rxBps,
+                txBps,
+                hasBandwidth,
+              }
+            }
+          }
+          const wanData = !isVpnExit ? wanByElementId.get(node.id) : undefined
           const curW = Number(node.style?.width ?? 140)
           const curH = Number(node.style?.height ?? 86)
-          const nextW = Math.max(140, curW)
-          const nextH = Math.max(86, curH)
-          if (curW === nextW && curH === nextH) return node
+          const hasRich = Boolean(vpnData || wanData)
+          const nextW = Math.max(hasRich ? 176 : 140, curW)
+          const nextH = Math.max(hasRich ? 102 : 86, curH)
           return {
             ...node,
-            style: { ...node.style, width: nextW, height: nextH },
+            style: curW === nextW && curH === nextH ? node.style : { ...node.style, width: nextW, height: nextH },
+            data: { ...node.data, vpn: vpnData, wan: wanData },
           }
         }
         if (isGroupNode(node)) {
@@ -1632,8 +2319,63 @@ function MapPageInner() {
     spotlightNodeId,
     statusFilter,
     toggleGroupCollapse,
+    vpnBandwidthById,
+    vpnByDeviceId,
+    vpnServices,
+    wifiByDeviceId,
+    openWifiForDevice,
+    wanByElementId,
     xrayMode,
   ])
+
+  const runLinkAutoDiscover = useCallback(async () => {
+    if (!mapId) return
+    setAutoDiscoverOpen(true)
+    setAutoDiscoverScanning(true)
+    setError('')
+    try {
+      const res = await api.suggestMapLinks(mapId)
+      setAutoDiscoverItems(res.items ?? [])
+      setAutoDiscoverScanned(res.scanned)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('No se pudieron auto-descubrir enlaces'))
+    } finally {
+      setAutoDiscoverScanning(false)
+    }
+  }, [mapId, t])
+
+  const applySuggestedLinks = useCallback(
+    async (items: SuggestedLink[]) => {
+      if (!mapId || items.length === 0) return
+      setAutoDiscoverBusy(true)
+      try {
+        for (const s of items) {
+          await api.createLink(mapId, {
+            source_element_id: s.source_element_id,
+            target_element_id: s.target_element_id,
+            label: s.source_interface || s.protocol.toUpperCase(),
+            config: { media_type: 'ethernet', line: 'solid', routing: 'bezier' },
+          })
+        }
+        const createdKeys = new Set(items.map((s) => `${s.source_element_id}|${s.target_element_id}`))
+        setAutoDiscoverItems((prev) => prev.filter((s) => !createdKeys.has(`${s.source_element_id}|${s.target_element_id}`)))
+        await loadMap(true)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('No se pudieron crear los enlaces descubiertos'))
+      } finally {
+        setAutoDiscoverBusy(false)
+      }
+    },
+    [loadMap, mapId, t],
+  )
+
+  const handleLinkClick = useCallback((edgeId: string) => {
+    setHoveredLink(null)
+    setContextMenu(null)
+    setInspectorId(null)
+    setPropertyId(null)
+    setSelectedLink(edgeId)
+  }, [])
 
   const handleLinkHover = useCallback((edgeId: string | null, coords?: { x: number; y: number }) => {
     if (!edgeId || !coords) {
@@ -1662,20 +2404,27 @@ function MapPageInner() {
     clusteredCountsRef.current = clustered.clusteredCounts
 
     const labelTs = computeEdgeLabelPositions(clustered.nodes, clustered.edges)
+    const nodeById = new Map<string, MapNode>()
     const nodeNames = new Map<string, string>()
+    const vpnExitByNodeId = new Map<string, import('../flow/mapUtils').NetworkNodeVpnData>()
     for (const n of clustered.nodes) {
+      nodeById.set(n.id, n)
       if (n.type === 'device') {
         nodeNames.set(n.id, (n.data as DeviceNodeData).device.name)
       } else {
         const lbl = (n.data as { element?: MapElement }).element?.label
         if (lbl) nodeNames.set(n.id, lbl)
+        if (n.type === 'network') {
+          const vpnData = (n.data as { vpn?: import('../flow/mapUtils').NetworkNodeVpnData }).vpn
+          if (vpnData) vpnExitByNodeId.set(n.id, vpnData)
+        }
       }
     }
 
     const finalEdges = clustered.edges.map((e) => {
       const base = e.data as LinkEdgeData
       const snapLink = snapshot?.links[e.id]
-      const metrics = snapLink
+      let metrics = snapLink
         ? {
             ...base.metrics,
             rx_bps: snapLink.rx_bps,
@@ -1684,11 +2433,74 @@ function MapPageInner() {
             status: snapLink.status,
           }
         : base.metrics
+
+      // Apply 1-second live SNMP telemetry to every bound map link (WAN + inter-device).
+      if (!snapLink && base.metrics?.source !== 'cluster') {
+        const srcLive = base.link.source_interface_id ? wanLiveByIface[base.link.source_interface_id] : undefined
+        const tgtLive = base.link.target_interface_id ? wanLiveByIface[base.link.target_interface_id] : undefined
+        const live = srcLive?.has_rate ? srcLive : tgtLive?.has_rate ? tgtLive : (srcLive ?? tgtLive)
+        if (live && (live.has_rate || live.status === 'up' || live.status === 'down')) {
+          const cap =
+            metrics?.capacity_bps ||
+            Number((base.link.config as Record<string, unknown> | undefined)?.capacity_bps) ||
+            1_000_000_000
+          const rx = live.has_rate ? live.rx_bps : (metrics?.rx_bps ?? 0)
+          const tx = live.has_rate ? live.tx_bps : (metrics?.tx_bps ?? 0)
+          const st = live.status === 'up' || live.status === 'down' ? live.status : (metrics?.status ?? 'unknown')
+          metrics = {
+            ...metrics,
+            status: st,
+            rx_bps: rx,
+            tx_bps: tx,
+            capacity_bps: cap,
+            utilization: cap > 0 ? Math.min(100, (Math.max(rx, tx) / cap) * 100) : 0,
+            recorded_at: live.has_rate ? live.sampled_at : metrics?.recorded_at,
+            source: live.has_rate ? live.source : (metrics?.source ?? 'snmp'),
+          }
+        }
+      }
+
+      // If this edge feeds a live VPN exit node and its own bound interface is
+      // stale/down/empty (e.g. legacy VPNw interface from The Dude), drive the
+      // link's live status and bandwidth meter from the active VPN telemetry.
+      const vpnExit = !snapLink ? (vpnExitByNodeId.get(e.target) ?? vpnExitByNodeId.get(e.source)) : undefined
+      if (vpnExit) {
+        const ownUpWithFlow = metrics?.status === 'up' && ((metrics.rx_bps ?? 0) > 0 || (metrics.tx_bps ?? 0) > 0)
+        if (!ownUpWithFlow) {
+          const cap = Number((base.link.config as Record<string, unknown> | undefined)?.capacity_bps) || 100_000_000
+          const peak = Math.max(vpnExit.rxBps, vpnExit.txBps)
+          metrics = {
+            ...metrics,
+            status: vpnExit.hasError ? 'down' : 'up',
+            rx_bps: vpnExit.rxBps,
+            tx_bps: vpnExit.txBps,
+            utilization: cap > 0 ? Math.min(100, (peak / cap) * 100) : 0,
+            recorded_at: vpnExit.primary.last_checked_at ?? new Date().toISOString(),
+            source: 'vpn',
+          }
+        }
+      }
       const dimmed =
         (spotlight !== null && !spotlight.focusedEdges.has(e.id)) ||
         (blast !== null && !blast.impactedEdges.has(e.id))
+
+      // Automatically snap each link's 4-way connectors (top/right/bottom/left)
+      // to the facing sides of the two connected devices unless manually pinned.
+      const linkCfg = (base.link.config ?? {}) as Record<string, unknown>
+      const srcNode = nodeById.get(e.source)
+      const tgtNode = nodeById.get(e.target)
+      let sourceHandle = e.sourceHandle
+      let targetHandle = e.targetHandle
+      if (!linkCfg.manual_handles && srcNode && tgtNode) {
+        const auto = computeOptimalHandles(srcNode, tgtNode)
+        sourceHandle = auto.sourceHandle
+        targetHandle = auto.targetHandle
+      }
+
       return {
         ...e,
+        sourceHandle,
+        targetHandle,
         data: {
           ...base,
           metrics,
@@ -1703,6 +2515,7 @@ function MapPageInner() {
           sourceName: base.sourceName ?? nodeNames.get(e.source),
           targetName: base.targetName ?? nodeNames.get(e.target),
           onLabelHover: handleLinkHover,
+          onLabelClick: handleLinkClick,
         },
       }
     })
@@ -1717,6 +2530,7 @@ function MapPageInner() {
     expandedParents,
     handleClusterMemberSelect,
     handleExpandCluster,
+    handleLinkClick,
     handleLinkHover,
     handleToggleBranchCluster,
     highlightedEdges,
@@ -1727,6 +2541,7 @@ function MapPageInner() {
     snapshot,
     spotlight,
     styledNodes,
+    wanLiveByIface,
   ])
 
   const searchResults = useMemo(() => {
@@ -1764,9 +2579,17 @@ function MapPageInner() {
   }, [view])
   const historyFlag = historyTick
   const selectionCount = selectedIds.size
-  const background = (view?.map.background ?? {}) as { variant?: string; color?: string; image?: string }
+  const background = (view?.map.background ?? {}) as {
+    variant?: string
+    color?: string
+    image?: string
+    opacity?: number
+    size?: 'contain' | 'cover' | 'auto'
+  }
   const backgroundVariant = background.variant ?? 'dots'
   const backgroundImage = background.image ? safeBackgroundImage(background.image) : null
+  const backgroundOpacity = typeof background.opacity === 'number' ? background.opacity : 0.35
+  const backgroundSize = background.size ?? 'contain'
 
   const linkSourceElement = useMemo(
     () => (linkElement ? view?.elements.find((e) => e.id === linkElement.source_element_id) : undefined),
@@ -1793,9 +2616,18 @@ function MapPageInner() {
     )
   }
 
+  const hasViewOverrides =
+    viewKind === 'geo' ||
+    xrayMode !== 'none' ||
+    layers.problemsOnly ||
+    showPorts ||
+    !layers.traffic ||
+    !layers.labels
+
   return (
     <div ref={mapPageRef} className={`map-page ${wallboard ? 'is-wallboard' : ''} ${fullscreen ? 'is-maximized' : ''}`}>
-      <div className="map-toolbar">
+      {/* Slim modern single-row header */}
+      <div className="map-toolbar map-toolbar-modern">
         <div className="map-breadcrumb">
           <Link to="/maps" className="crumb-link">
             {t('Mapas')}
@@ -1827,253 +2659,432 @@ function MapPageInner() {
               ))}
             </select>
           ) : null}
-          <span className="map-counts">
-            {t('{d} equipos · {l} enlaces', { d: counts.devices, l: counts.links })}
-            {counts.down > 0 ? <span className="rollup-pill down">{counts.down} ↓</span> : null}
-            {counts.degraded > 0 ? <span className="rollup-pill degraded">{counts.degraded} !</span> : null}
-            {counts.children > 0 ? ` · ${t('{n} submapas', { n: counts.children })}` : ''}
-          </span>
-        </div>
-
-        <div className="map-actions">
-          <div className="segmented" role="group" aria-label={t('Modo de mapa')}>
-            <button
-              className={mode === 'operation' ? 'active' : ''}
-              onClick={() => setMode('operation')}
-              title={t('Modo operación: sin edición')}
-            >
-              <Icon name="operation" size={15} /> {t('Operación')}
-            </button>
-            {canWrite ? (
-              <button className={mode === 'edit' ? 'active' : ''} onClick={() => setMode('edit')} title={t('Modo edición')}>
-                <Icon name="edit" size={15} /> {t('Edición')}
-              </button>
-            ) : null}
-          </div>
-
-          <div className="segmented" role="group" aria-label={t('Tipo de vista')}>
-            <button className={viewKind === 'logical' ? 'active' : ''} onClick={() => setViewKind('logical')}>
-              {t('Topología')}
-            </button>
-            <button className={viewKind === 'geo' ? 'active' : ''} onClick={() => setViewKind('geo')}>
-              {t('Geo / GIS')}
-            </button>
-          </div>
-
-          {canWrite && viewKind === 'logical' ? (
-            <div className="tool-group">
-              {selectedConnectableIds.length === 2 ? (
-                <button
-                  type="button"
-                  className="button primary small"
-                  onClick={() => openLinkBetween(selectedConnectableIds[0], selectedConnectableIds[1])}
-                  title={t('Crear enlace entre los 2 equipos seleccionados (Ctrl+Clic)')}
-                >
-                  <Icon name="link" size={14} /> {t('Enlazar (2)')}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className={`button ${linkDraft.active ? 'primary' : 'ghost'} small`}
-                  onClick={() => {
-                    setInspectorId(null)
-                    setLinkDraft((cur) => (cur.active ? { active: false, sourceId: null } : { active: true, sourceId: null }))
-                  }}
-                  title={t('Crear enlace eligiendo primero origen y luego destino (o seleccioná 2 equipos con Ctrl+Clic)')}
-                >
-                  <Icon name="link" size={14} /> {linkDraft.active ? t('Cancelar enlace') : t('+ Enlace')}
-                </button>
-              )}
-              <button
-                type="button"
-                className="button ghost small"
-                onClick={() => runAutoLayout('hierarchical')}
-                title={t('Ordena automáticamente el mapa por jerarquía de red sin que se pisen los íconos (Ctrl+Z para deshacer)')}
-              >
-                ⇅ {t('Ordenar jerarquía')}
-              </button>
-              <select
-                className="toolbar-select"
-                value=""
-                aria-label={t('Más modos de ordenamiento')}
-                onChange={(e) => {
-                  const kind = e.target.value as AutoLayoutKind
-                  if (kind) runAutoLayout(kind)
-                  e.target.value = ''
-                }}
-              >
-                <option value="">{t('Ordenar…')}</option>
-                <option value="hierarchical">{t('Jerárquico (Arriba → Abajo)')}</option>
-                <option value="hierarchical-lr">{t('Jerárquico (Izq → Der)')}</option>
-                <option value="deoverlap">{t('Solo separar íconos pisados')}</option>
-                <option value="radial">{t('Radial (desde Core)')}</option>
-                <option value="force">{t('Fuerza orgánica')}</option>
-                <option value="grid">{t('Grilla por jerarquía')}</option>
-              </select>
-              {mode !== 'edit' && canUndo ? (
-                <button className="icon-button" onClick={undo} title={t('Deshacer ordenamiento (Ctrl+Z)')}>
-                  <Icon name="undo" size={16} />
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {mode === 'edit' && viewKind === 'logical' ? (
-            <>
-              <div className="tool-group" key={historyFlag}>
-                <button className="icon-button" onClick={undo} disabled={!canUndo} title={t('Deshacer (Ctrl+Z)')}>
-                  <Icon name="undo" size={16} />
-                </button>
-                <button className="icon-button" onClick={redo} disabled={!canRedo} title={t('Rehacer (Ctrl+Shift+Z)')}>
-                  <Icon name="redo" size={16} />
-                </button>
-              </div>
-              <div className="tool-group">
-                <button className="icon-button" onClick={() => align('left')} disabled={selectionCount < 2} title={t('Alinear a la izquierda')}>⇤</button>
-                <button className="icon-button" onClick={() => align('right')} disabled={selectionCount < 2} title={t('Alinear a la derecha')}>⇥</button>
-                <button className="icon-button" onClick={() => align('top')} disabled={selectionCount < 2} title={t('Alinear arriba')}>⇧</button>
-                <button className="icon-button" onClick={() => align('bottom')} disabled={selectionCount < 2} title={t('Alinear abajo')}>⇩</button>
-                <button className="icon-button" onClick={() => align('center-h')} disabled={selectionCount < 2} title={t('Centrar horizontalmente')}>↔</button>
-                <button className="icon-button" onClick={() => align('center-v')} disabled={selectionCount < 2} title={t('Centrar verticalmente')}>↕</button>
-                <button className="icon-button" onClick={() => distribute('horizontal')} disabled={selectionCount < 3} title={t('Distribuir horizontalmente')}>⇹</button>
-                <button className="icon-button" onClick={() => distribute('vertical')} disabled={selectionCount < 3} title={t('Distribuir verticalmente')}>⇳</button>
-              </div>
-              <div className="tool-group">
-                <button className="button ghost small" onClick={copySelectionNow} disabled={selectionCount === 0} title={t('Copiar (Ctrl+C)')}>
-                  {t('Copiar')}
-                </button>
-                <button className="button ghost small" onClick={() => void pasteNow({ x: 32, y: 32 }, clipboard)} disabled={!clipboard} title={t('Pegar (Ctrl+V)')}>
-                  {t('Pegar')}
-                </button>
-                <button className="button ghost small" onClick={() => void duplicateSelection()} disabled={selectionCount === 0} title={t('Duplicar (Ctrl+D)')}>
-                  {t('Duplicar')}
-                </button>
-                <button className="button danger small" onClick={() => void deleteSelection()} disabled={selectionCount === 0} title={t('Eliminar (Supr)')}>
-                  <Icon name="trash" size={14} />
-                </button>
-              </div>
-              <div className="tool-group">
-                <button
-                  className="button ghost small"
-                  onClick={() => void groupSelection()}
-                  disabled={selectionCount < 2 || Boolean(selectedGroupId)}
-                  title={t('Agrupar la selección')}
-                >
-                  {t('Agrupar')}
-                </button>
-                <button
-                  className="button ghost small"
-                  onClick={() => void ungroupSelection()}
-                  disabled={!selectedGroupId}
-                  title={t('Desagrupar')}
-                >
-                  {t('Desagrupar')}
-                </button>
-                <button
-                  className="button ghost small"
-                  onClick={() => void extractToSubmap([...selectedRef.current])}
-                  disabled={selectionCount === 0}
-                  title={t('Mueve la selección a un submapa hijo y deja un Portal vivo conectado')}
-                >
-                  ↗ {t('A submapa')}
-                </button>
-              </div>
-              <div className="tool-group">
-                <select
-                  className="toolbar-select"
-                  value=""
-                  aria-label={t('Agregar elemento')}
-                  onChange={(event) => {
-                    const kind = event.target.value as AddableElementKind
-                    if (kind) void addDecor(kind)
-                    event.target.value = ''
-                  }}
-                >
-                  <option value="">{t('Agregar…')}</option>
-                  <option value="network">{t('Red / Nube')}</option>
-                  <option value="portal">{t('Submapa (portal)')}</option>
-                  <option value="note">{t('Nota')}</option>
-                  <option value="text">{t('Texto')}</option>
-                  <option value="shape">{t('Figura')}</option>
-                  <option value="image">{t('Imagen')}</option>
-                </select>
-                <button className="button primary small" onClick={() => setShowAddDevice(true)}>
-                  <Icon name="plus" size={15} /> {t('Dispositivo')}
-                </button>
-              </div>
-            </>
-          ) : null}
-
-          <div className="tool-group">
-            <button
-              className={`button ghost small ${searchOpen ? 'active' : ''}`}
-              onClick={() => {
-                setSearchOpen((v) => !v)
-                window.setTimeout(() => searchInputRef.current?.focus(), 20)
-              }}
-              title={t('Buscar equipo (Ctrl+K)')}
-            >
-              {t('Buscar')}
-            </button>
-            <select
-              className="toolbar-select"
-              value=""
-              aria-label={t('Exportar mapa')}
-              onChange={(e) => {
-                if (e.target.value === 'svg') exportSVG()
-                else if (e.target.value === 'png') exportPNG()
-                e.target.value = ''
-              }}
-            >
-              <option value="">{t('Exportar…')}</option>
-              <option value="svg">SVG</option>
-              <option value="png">PNG</option>
-            </select>
-            <button
-              className={`button ghost small ${wallboard ? 'active' : ''}`}
-              onClick={() => {
-                setWallboard((v) => !v)
-                if (!wallboard) setMode('operation')
-              }}
-              title={t('Modo TV / Wallboard con rotación automática')}
-            >
-              {wallboard ? t('Salir TV') : 'TV'}
-            </button>
-            <button className="icon-button" onClick={fit} title={t('Ajustar vista')}>
-              <Icon name="fit" size={16} />
-            </button>
-            <button
-              className={`icon-button ${fullscreen ? 'active' : ''}`}
-              onClick={() => void toggleFullscreen()}
-              title={fullscreen ? t('Salir de pantalla completa (Esc)') : t('Maximizar mapa')}
-              aria-label={fullscreen ? t('Salir de pantalla completa') : t('Maximizar mapa')}
-            >
-              <Icon name={fullscreen ? 'collapse' : 'expand'} size={16} />
-            </button>
-            <button className="icon-button" onClick={() => setShowSettings(true)} title={t('Configuración del mapa')}>
-              <Icon name="settings" size={16} />
-            </button>
-          </div>
-
-          <div className={`save-state save-${saveState}`}>
+          <span className={`map-status-chip save-${saveState}`}>
+            <i
+              className={`dot ${
+                mode === 'edit'
+                  ? saveState === 'error'
+                    ? 'status-down'
+                    : saveState === 'saving'
+                      ? 'status-degraded'
+                      : 'status-up'
+                  : realtimeStatus === 'open'
+                    ? 'status-up'
+                    : 'status-unknown'
+              }`}
+            />
             {mode === 'edit'
               ? saveState === 'saving'
                 ? t('Guardando…')
                 : saveState === 'error'
-                  ? t('Error al guardar')
-                  : saveState === 'saved'
-                    ? t('Guardado')
-                    : t('Autoguardado')
+                  ? t('Error')
+                  : editDirty
+                    ? t('Sin guardar')
+                    : t('Edición')
               : realtimeStatus === 'open'
-                ? t('Tiempo real')
-                : t('Sin tiempo real')}
+                ? t('En vivo')
+                : t('Reconectando')}
+          </span>
+        </div>
+
+        <div className="map-header-center">
+          <div className="segmented" role="group" aria-label={t('Modo de mapa')}>
+            <button
+              type="button"
+              className={mode === 'operation' ? 'active' : ''}
+              onClick={requestExitEditMode}
+              title={t('Modo operación: sin edición')}
+            >
+              <Icon name="operation" size={14} /> {t('Operación')}
+            </button>
+            {canWrite ? (
+              <button
+                type="button"
+                className={mode === 'edit' ? 'active' : ''}
+                onClick={enterEditMode}
+                title={t('Modo edición')}
+              >
+                <Icon name="edit" size={14} /> {t('Edición')}
+              </button>
+            ) : null}
           </div>
+
+          {mode === 'edit' && viewKind === 'logical' ? (
+            <div className="map-edit-commit-group">
+              <button
+                type="button"
+                className="button primary small"
+                onClick={() => void commitEditMode()}
+                title={t('Guardar cambios del diseño y volver a Operación (Ctrl+S)')}
+              >
+                <Icon name="check" size={14} /> {editDirty ? `${t('Guardar')} *` : t('Guardar')}
+              </button>
+              <button
+                type="button"
+                className="button ghost small"
+                onClick={cancelEditMode}
+                title={t('Descartar cambios de posición y salir de Edición')}
+              >
+                {t('Cancelar')}
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="map-actions" ref={menuAreaRef}>
+          {highlightedNodes.size > 0 || highlightedEdges.size > 0 || spotlightNodeId || blastNodeId || statusFilter !== 'all' ? (
+            <button
+              type="button"
+              className="layer-chip active"
+              onClick={() => {
+                setHighlightedNodes(new Set())
+                setHighlightedEdges(new Set())
+                setSpotlightNodeId(null)
+                setBlastNodeId(null)
+                setStatusFilter('all')
+                setLayers((p) => ({ ...p, problemsOnly: false }))
+              }}
+            >
+              {t('Limpiar filtro')} ×
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            className={`button ghost small ${searchOpen ? 'active' : ''}`}
+            onClick={() => {
+              setOpenMenu(null)
+              setSearchOpen((v) => !v)
+              window.setTimeout(() => searchInputRef.current?.focus(), 20)
+            }}
+            title={t('Buscar equipo (Ctrl+K)')}
+          >
+            🔍 {t('Buscar')}
+          </button>
+
+          {/* Floating View & Layers popover */}
+          <div className="map-popover-anchor">
+            <button
+              type="button"
+              className={`button ghost small ${openMenu === 'view' || hasViewOverrides ? 'active' : ''}`}
+              onClick={() => setOpenMenu((cur) => (cur === 'view' ? null : 'view'))}
+              aria-expanded={openMenu === 'view'}
+              title={t('Capas, estilo de tarjetas, enlaces, Rayos X y vista geográfica')}
+            >
+              ⚙ {t('Vista')} ▾
+            </button>
+            {openMenu === 'view' ? (
+              <div className="map-popover" role="menu">
+                <div className="popover-head-row">
+                  <span className="map-popover-label">{t('Vista y capas')}</span>
+                  <PopupCloseButton size="sm" onClick={() => setOpenMenu(null)} />
+                </div>
+                <div className="map-popover-section">
+                  <span className="map-popover-label">{t('Tipo de mapa')}</span>
+                  <div className="segmented" role="group">
+                    <button
+                      type="button"
+                      className={viewKind === 'logical' ? 'active' : ''}
+                      onClick={() => setViewKind('logical')}
+                    >
+                      {t('Topología')}
+                    </button>
+                    <button
+                      type="button"
+                      className={viewKind === 'geo' ? 'active' : ''}
+                      onClick={() => setViewKind('geo')}
+                    >
+                      {t('Geo / GIS')}
+                    </button>
+                  </div>
+                </div>
+
+                {viewKind === 'logical' ? (
+                  <>
+                    <div className="map-popover-section">
+                      <span className="map-popover-label">{t('Capas visibles')}</span>
+                      <div className="map-popover-chips">
+                        {(
+                          [
+                            ['traffic', t('Tráfico')],
+                            ['latency', t('Latencia')],
+                            ['services', t('Servicios')],
+                            ['labels', t('Etiquetas')],
+                            ['groups', t('Grupos')],
+                            ['problemsOnly', t('Solo problemas')],
+                          ] as Array<[keyof MapLayers, string]>
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            className={`layer-chip ${layers[key] ? 'active' : ''}`}
+                            onClick={() => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className={`layer-chip ${showPorts ? 'active' : ''}`}
+                          onClick={() => setShowPorts((v) => !v)}
+                        >
+                          {t('Puertos')}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="map-popover-grid">
+                      <label className="map-popover-field">
+                        <span>{t('Enlaces')}</span>
+                        <select
+                          className="toolbar-select compact"
+                          value={edgeStyle}
+                          onChange={(e) => {
+                            const next = e.target.value as 'bezier' | 'smoothstep' | 'straight'
+                            setEdgeStyle(next)
+                            localStorage.setItem('monitorloom.edgestyle', next)
+                          }}
+                        >
+                          <option value="bezier">{t('Curvos')}</option>
+                          <option value="smoothstep">{t('Ortogonal')}</option>
+                          <option value="straight">{t('Rectos')}</option>
+                        </select>
+                      </label>
+
+                      <label className="map-popover-field">
+                        <span>{t('Tarjeta')}</span>
+                        <select
+                          className="toolbar-select compact"
+                          value={density}
+                          onChange={(e) => setDensity(e.target.value as CardDensity)}
+                        >
+                          <option value="dude">{t('Hardware NOC')}</option>
+                          <option value="compact">{t('Compacta')}</option>
+                          <option value="standard">{t('Estándar (IP/RTT)')}</option>
+                          <option value="detailed">{t('NOC (CPU/RAM/Srv)')}</option>
+                        </select>
+                      </label>
+
+                      <label className="map-popover-field">
+                        <span>{t('Rayos X')}</span>
+                        <select
+                          className="toolbar-select compact"
+                          value={xrayMode}
+                          onChange={(e) => {
+                            setXrayMode(e.target.value as XRayMode)
+                            setActiveSubnet('')
+                          }}
+                        >
+                          <option value="none">{t('Normal')}</option>
+                          <option value="subnet">{t('Subredes')}</option>
+                          <option value="heatmap">{t('Heatmap')}</option>
+                        </select>
+                      </label>
+
+                      <label className="map-popover-field">
+                        <span>{t('Agrupar hojas')}</span>
+                        <select
+                          className="toolbar-select compact"
+                          value={clusterThreshold}
+                          onChange={(e) => {
+                            const n = Number(e.target.value)
+                            setClusterThreshold(n)
+                            localStorage.setItem('monitorloom.cluster.threshold', String(n))
+                            setExpandedParents(new Set())
+                            setCollapsedParents(new Set())
+                          }}
+                        >
+                          <option value={0}>{t('Off')}</option>
+                          <option value={5}>&gt; 5</option>
+                          <option value={8}>&gt; 8</option>
+                          <option value={10}>&gt; 10</option>
+                          <option value={15}>&gt; 15</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="map-popover-footer">
+                      <button
+                        type="button"
+                        className={`layer-chip ${soundAlerts ? 'active' : ''}`}
+                        onClick={() => setSoundAlerts((v) => !v)}
+                      >
+                        {soundAlerts ? `🔊 ${t('Audio ON')}` : `🔇 ${t('Audio OFF')}`}
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          {/* Floating More actions popover */}
+          <div className="map-popover-anchor">
+            <button
+              type="button"
+              className={`button ghost small ${openMenu === 'more' || timeMachineOpen || toolsDrawerOpen || wallboard ? 'active' : ''}`}
+              onClick={() => setOpenMenu((cur) => (cur === 'more' ? null : 'more'))}
+              aria-expanded={openMenu === 'more'}
+              title={t('Time Machine, Panel NOC, Exportar, Modo TV y Configuración')}
+            >
+              ⋯ {t('Más')}
+            </button>
+            {openMenu === 'more' ? (
+              <div className="map-popover map-popover-narrow" role="menu">
+                <div className="popover-head-row" style={{ padding: '4px 6px 6px' }}>
+                  <span className="map-popover-label">{t('Más herramientas')}</span>
+                  <PopupCloseButton size="sm" onClick={() => setOpenMenu(null)} />
+                </div>
+                <button
+                  type="button"
+                  className={`map-popover-item ${timeMachineOpen ? 'active' : ''}`}
+                  onClick={() => {
+                    if (timeMachineOpen) {
+                      setTimeMachineOpen(false)
+                      setSnapshot(null)
+                    } else {
+                      setTimeMachineOpen(true)
+                    }
+                    setOpenMenu(null)
+                  }}
+                >
+                  <span>⏱ {t('Time Machine (24h)')}</span>
+                  {timeMachineOpen ? <span className="badge status-up">ON</span> : null}
+                </button>
+                <button
+                  type="button"
+                  className={`map-popover-item ${toolsDrawerOpen ? 'active' : ''}`}
+                  onClick={() => {
+                    setToolsDrawerOpen((v) => !v)
+                    setOpenMenu(null)
+                  }}
+                >
+                  <span>☰ {t('Panel NOC y vistas')}</span>
+                  {toolsDrawerOpen ? <span className="badge status-up">ON</span> : null}
+                </button>
+                <button
+                  type="button"
+                  className={`map-popover-item ${wallboard ? 'active' : ''}`}
+                  onClick={() => {
+                    setWallboard((v) => !v)
+                    if (!wallboard) setMode('operation')
+                    setOpenMenu(null)
+                  }}
+                >
+                  <span>📺 {wallboard ? t('Salir Modo TV') : t('Modo TV / Wallboard')}</span>
+                </button>
+                <div className="map-popover-divider" />
+                <button
+                  type="button"
+                  className="map-popover-item"
+                  onClick={() => {
+                    exportSVG()
+                    setOpenMenu(null)
+                  }}
+                >
+                  <span>⬇ {t('Exportar SVG')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="map-popover-item"
+                  onClick={() => {
+                    exportPNG()
+                    setOpenMenu(null)
+                  }}
+                >
+                  <span>⬇ {t('Exportar PNG')}</span>
+                </button>
+                <div className="map-popover-divider" />
+                <button
+                  type="button"
+                  className="map-popover-item"
+                  onClick={() => {
+                    setShowSettings(true)
+                    setOpenMenu(null)
+                  }}
+                >
+                  <span>⚙ {t('Configuración y fondo del mapa')}</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {wifiControllers.length > 0 ? (
+            <button
+              type="button"
+              className="button ghost tiny map-wifi-toolbar-btn"
+              onClick={() => {
+                setInspectorId(null)
+                setSelectedLink(null)
+                setVpnDrawerOpen(false)
+                setWifiDrawerAp(null)
+                setWifiDrawerOpen(true)
+              }}
+              title={t('Ver todos los clientes WiFi conectados (UniFi / Omada)')}
+            >
+              <Icon name="wifi" size={14} />
+              <span className="mono">{totalWifiClients}</span>
+              <span>WiFi</span>
+            </button>
+          ) : null}
+
+          <button type="button" className="icon-button" onClick={fit} title={t('Ajustar vista')}>
+            <Icon name="fit" size={16} />
+          </button>
+          <button
+            type="button"
+            className={`icon-button ${fullscreen ? 'active' : ''}`}
+            onClick={() => void toggleFullscreen()}
+            title={fullscreen ? t('Salir de pantalla completa (Esc)') : t('Maximizar mapa')}
+            aria-label={fullscreen ? t('Salir de pantalla completa') : t('Maximizar mapa')}
+          >
+            <Icon name={fullscreen ? 'collapse' : 'expand'} size={16} />
+          </button>
         </div>
       </div>
 
-      {/* Clickable KPI Status Filter Bar (MonitorLoom NOC aesthetic) */}
+      {/* Unified 6-Card Live KPI Bar: WAN Live + VPN Live (left) + Status Filters (right) */}
       {!wallboard && viewKind === 'logical' ? (
-        <div className="map-kpi-bar" role="group" aria-label={t('Resumen de estado')}>
+        <div className="map-kpi-bar map-kpi-bar-6" role="group" aria-label={t('Resumen de estado y conectividad')}>
+          <WanKpiCard
+            wans={wanList}
+            selectedWanId={selectedWanId}
+            onSelectWan={setSelectedWanId}
+            onOpenModal={(linkId) => {
+              if (linkId) setSelectedWanId(linkId)
+              setWanModalAdd(false)
+              setWanModalOpen(true)
+            }}
+            onAddWan={
+              canWrite && routerElements.length > 0
+                ? () => {
+                    setWanModalAdd(true)
+                    setWanModalOpen(true)
+                  }
+                : undefined
+            }
+            canWrite={canWrite}
+            liveTick={liveTick + wanLiveTick}
+            internetProbe={internetProbe}
+          />
+
+          <VpnKpiCard
+            services={vpnServices}
+            selectedServiceId={selectedVpnId}
+            onSelectService={setSelectedVpnId}
+            bandwidthById={vpnBandwidthById}
+            onOpenModal={(serviceId) => {
+              if (serviceId) setSelectedVpnId(serviceId)
+              if (vpnServices.length === 0) {
+                navigate('/settings?section=vpns&new=netbird')
+                return
+              }
+              setInspectorId(null)
+              setSelectedLink(null)
+              setVpnDrawerOpen(true)
+            }}
+          />
+
           <button
             type="button"
             className={`map-kpi-card ${statusFilter === 'all' ? 'active' : ''}`}
@@ -2139,150 +3150,6 @@ function MapPageInner() {
             </div>
             <span className="map-kpi-sub">{t('Incidentes')}</span>
           </button>
-        </div>
-      ) : null}
-
-      {/* NOC Layers, Density & Quick-Filter strip */}
-      {viewKind === 'logical' ? (
-        <div className="map-noc-strip">
-          <div className="noc-layers">
-            <span className="noc-strip-label">{t('Capas')}:</span>
-            {(
-              [
-                ['traffic', t('Tráfico')],
-                ['latency', t('Latencia')],
-                ['services', t('Servicios')],
-                ['labels', t('Etiquetas')],
-                ['groups', t('Grupos')],
-                ['problemsOnly', t('Solo problemas')],
-              ] as Array<[keyof MapLayers, string]>
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={`layer-chip ${layers[key] ? 'active' : ''}`}
-                onClick={() => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
-              >
-                {label}
-              </button>
-            ))}
-            <button
-              type="button"
-              className={`layer-chip ${showPorts ? 'active' : ''}`}
-              onClick={() => setShowPorts((v) => !v)}
-              title={t('Mostrar nombres de puertos en los extremos de cada enlace')}
-            >
-              {t('Puertos')}
-            </button>
-          </div>
-          <div className="noc-right-controls">
-            <span className="noc-strip-label">{t('Agrupar')}:</span>
-            <select
-              className="toolbar-select compact"
-              value={clusterThreshold}
-              onChange={(e) => {
-                const n = Number(e.target.value)
-                setClusterThreshold(n)
-                localStorage.setItem('monitorloom.cluster.threshold', String(n))
-                setExpandedParents(new Set())
-                setCollapsedParents(new Set())
-              }}
-              aria-label={t('Compactar hojas automáticamente')}
-              title={t('Compacta ramas con más de N equipos hoja en una burbuja +N (estilo UniFi)')}
-            >
-              <option value={0}>{t('Off')}</option>
-              <option value={5}>&gt; 5</option>
-              <option value={8}>&gt; 8</option>
-              <option value={10}>&gt; 10</option>
-              <option value={15}>&gt; 15</option>
-            </select>
-            <span className="noc-strip-label">{t('Rayos X')}:</span>
-            <select
-              className="toolbar-select compact"
-              value={xrayMode}
-              onChange={(e) => {
-                setXrayMode(e.target.value as XRayMode)
-                setActiveSubnet('')
-              }}
-              aria-label={t('Modo Rayos X')}
-            >
-              <option value="none">{t('Normal')}</option>
-              <option value="subnet">{t('Subredes')}</option>
-              <option value="heatmap">{t('Heatmap')}</option>
-            </select>
-            <span className="noc-strip-label">{t('Enlaces')}:</span>
-            <select
-              className="toolbar-select compact"
-              value={edgeStyle}
-              onChange={(e) => {
-                const next = e.target.value as 'bezier' | 'smoothstep' | 'straight'
-                setEdgeStyle(next)
-                localStorage.setItem('monitorloom.edgestyle', next)
-              }}
-              aria-label={t('Estilo de enlaces')}
-            >
-              <option value="bezier">{t('Curvos')}</option>
-              <option value="smoothstep">{t('Ortogonal')}</option>
-              <option value="straight">{t('Rectos')}</option>
-            </select>
-            <span className="noc-strip-label">{t('Tarjeta')}:</span>
-            <select
-              className="toolbar-select compact"
-              value={density}
-              onChange={(e) => setDensity(e.target.value as CardDensity)}
-              aria-label={t('Densidad de tarjetas')}
-            >
-              <option value="dude">{t('Hardware NOC')}</option>
-              <option value="compact">{t('Compacta')}</option>
-              <option value="standard">{t('Estándar (IP/RTT)')}</option>
-              <option value="detailed">{t('NOC (CPU/RAM/Srv)')}</option>
-            </select>
-            <button
-              type="button"
-              className={`layer-chip ${timeMachineOpen ? 'active' : ''}`}
-              onClick={() => {
-                if (timeMachineOpen) {
-                  setTimeMachineOpen(false)
-                  setSnapshot(null)
-                } else {
-                  setTimeMachineOpen(true)
-                }
-              }}
-              title={t('Reproducir estados y métricas históricas reales (últimas 24h)')}
-            >
-              ⏱ {t('Time Machine')}
-            </button>
-            <button
-              type="button"
-              className={`layer-chip ${toolsDrawerOpen ? 'active' : ''}`}
-              onClick={() => setToolsDrawerOpen((v) => !v)}
-              title={t('Feed en vivo, Vistas guardadas y Auto-enlaces MNDP/LLDP')}
-            >
-              ☰ NOC
-            </button>
-            <button
-              type="button"
-              className={`layer-chip ${soundAlerts ? 'active' : ''}`}
-              onClick={() => setSoundAlerts((v) => !v)}
-              title={t('Sonido de alerta cuando cae un equipo')}
-            >
-              {soundAlerts ? t('Audio ON') : t('Audio OFF')}
-            </button>
-            {highlightedNodes.size > 0 || highlightedEdges.size > 0 || spotlightNodeId || blastNodeId ? (
-              <button
-                type="button"
-                className="layer-chip active"
-                onClick={() => {
-                  setHighlightedNodes(new Set())
-                  setHighlightedEdges(new Set())
-                  setSpotlightNodeId(null)
-                  setBlastNodeId(null)
-                }}
-              >
-                {t('Limpiar filtro')} ×
-              </button>
-            ) : null}
-          </div>
         </div>
       ) : null}
 
@@ -2366,17 +3233,28 @@ function MapPageInner() {
         style={background.color ? { backgroundColor: background.color } : undefined}
       >
         {backgroundImage && viewKind === 'logical' ? (
-          <div className="map-bg-layer" style={{ backgroundImage: `url("${backgroundImage}")` }} aria-hidden="true" />
+          <div
+            className="map-bg-layer"
+            style={{
+              backgroundImage: `url("${backgroundImage}")`,
+              opacity: backgroundOpacity,
+              backgroundSize,
+            }}
+            aria-hidden="true"
+          />
         ) : null}
 
         {searchOpen ? (
           <div className="map-search-overlay">
-            <input
-              ref={searchInputRef}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t('Buscar equipo por nombre, IP, MAC o fabricante… (Esc para cerrar)')}
-            />
+            <div className="map-search-input-row">
+              <input
+                ref={searchInputRef}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t('Buscar equipo por nombre, IP, MAC o fabricante… (Esc para cerrar)')}
+              />
+              <PopupCloseButton onClick={() => setSearchOpen(false)} label={t('Cerrar búsqueda')} />
+            </div>
             {searchResults.length > 0 ? (
               <div className="map-search-results">
                 {searchResults.map((node) => {
@@ -2422,6 +3300,7 @@ function MapPageInner() {
             nodes={displayNodes}
             edges={displayEdges}
             mode={mode}
+            interactionTool={spacePan ? 'pan' : canvasTool}
             background={backgroundVariant}
             showGrid={prefs.showGrid}
             snapEnabled={prefs.snapEnabled}
@@ -2433,6 +3312,8 @@ function MapPageInner() {
             onEdgesChange={onEdgesChange}
             onNodeDragStart={(node) => {
               setHoveredDevice(null)
+              setHoveredVpnNode(null)
+              setHoveredWanNode(null)
               setHoveredLink(null)
               onNodeDragStart(node)
             }}
@@ -2440,6 +3321,8 @@ function MapPageInner() {
             onConnect={onConnect}
             onNodeClick={(node) => {
               setHoveredDevice(null)
+              setHoveredVpnNode(null)
+              setHoveredWanNode(null)
               setHoveredLink(null)
               setContextMenu(null)
               setSelectedLink(null)
@@ -2453,39 +3336,94 @@ function MapPageInner() {
                 }
                 return
               }
-              if (node.type === 'device') setInspectorId(node.id)
-              else setInspectorId(null)
+              if (node.type === 'device') {
+                setVpnDrawerOpen(false)
+                if (mode === 'edit' && selectedRef.current.size > 1) return
+                setInspectorId(node.id)
+              } else if (
+                node.type === 'network' &&
+                mode === 'operation' &&
+                (node.data as { vpn?: unknown })?.vpn
+              ) {
+                setInspectorId(null)
+                setSelectedIds(new Set())
+                setVpnDrawerOpen(true)
+              } else if (
+                node.type === 'network' &&
+                mode === 'operation' &&
+                (node.data as { wan?: import('../flow/mapUtils').NetworkNodeWanData })?.wan
+              ) {
+                const wan = (node.data as { wan: import('../flow/mapUtils').NetworkNodeWanData }).wan
+                setInspectorId(null)
+                setSelectedIds(new Set())
+                setSelectedWanId(wan.linkId)
+                setWanModalOpen(true)
+              } else {
+                setInspectorId(null)
+              }
             }}
             onNodeDoubleClick={onNodeDoubleClick}
             onNodeContextMenu={(node, coords) => {
               setHoveredDevice(null)
+              setHoveredVpnNode(null)
+              setHoveredWanNode(null)
               setHoveredLink(null)
               openNodeContextMenu(node, coords)
             }}
             onEdgeContextMenu={(edge, coords) => {
               setHoveredDevice(null)
+              setHoveredVpnNode(null)
+              setHoveredWanNode(null)
               setHoveredLink(null)
               openEdgeContextMenu(edge, coords)
             }}
             onPaneContextMenu={(coords) => {
               setHoveredDevice(null)
+              setHoveredVpnNode(null)
+              setHoveredWanNode(null)
               setHoveredLink(null)
               openPaneContextMenu(coords)
             }}
             onNodeMouseEnter={(node, coords) => {
               if (node.type === 'device') {
                 setHoveredLink(null)
+                setHoveredVpnNode(null)
+                setHoveredWanNode(null)
                 setHoveredDevice({ nodeId: node.id, x: coords.x, y: coords.y })
+              } else if (node.type === 'network' && (node.data as { vpn?: unknown })?.vpn) {
+                setHoveredLink(null)
+                setHoveredDevice(null)
+                setHoveredWanNode(null)
+                setHoveredVpnNode({ nodeId: node.id, x: coords.x, y: coords.y })
+              } else if (node.type === 'network' && (node.data as { wan?: unknown })?.wan) {
+                setHoveredLink(null)
+                setHoveredDevice(null)
+                setHoveredVpnNode(null)
+                setHoveredWanNode({ nodeId: node.id, x: coords.x, y: coords.y })
               }
             }}
             onNodeMouseMove={(node, coords) => {
               if (node.type === 'device') {
                 setHoveredLink(null)
+                setHoveredVpnNode(null)
+                setHoveredWanNode(null)
                 setHoveredDevice({ nodeId: node.id, x: coords.x, y: coords.y })
+              } else if (node.type === 'network' && (node.data as { vpn?: unknown })?.vpn) {
+                setHoveredLink(null)
+                setHoveredDevice(null)
+                setHoveredWanNode(null)
+                setHoveredVpnNode({ nodeId: node.id, x: coords.x, y: coords.y })
+              } else if (node.type === 'network' && (node.data as { wan?: unknown })?.wan) {
+                setHoveredLink(null)
+                setHoveredDevice(null)
+                setHoveredVpnNode(null)
+                setHoveredWanNode({ nodeId: node.id, x: coords.x, y: coords.y })
               }
             }}
             onNodeMouseLeave={(node) => {
               setHoveredDevice((cur) => (cur && cur.nodeId === node.id ? null : cur))
+              setHoveredVpnNode((cur) => (cur && cur.nodeId === node.id ? null : cur))
+              setHoveredWanNode((cur) => (cur && cur.nodeId === node.id ? null : cur))
             }}
             onEdgeMouseEnter={(edge, coords) => handleLinkHover(edge.id, coords)}
             onEdgeMouseMove={(edge, coords) => handleLinkHover(edge.id, coords)}
@@ -2546,21 +3484,245 @@ function MapPageInner() {
           />
         ) : null}
 
+        {/* WAN Detail Modal only — the WAN card now lives cleanly in the top KPI bar */}
         {viewKind === 'logical' ? (
-          <div className="map-mode-pill" aria-hidden="true">
-            <span className={`map-mode-badge ${mode === 'edit' ? 'is-edit' : ''}`}>
-              <i />
-              {mode === 'edit' ? t('Edición activa') : t('Operación')}
-            </span>
-            <span className="map-mode-hint">
-              {mode === 'edit'
-                ? t('Arrastrá equipos · Conectá puertos · Clic derecho menú')
-                : t('Arrastrá el fondo · Rueda para zoom · Clic en equipo')}
-            </span>
+          <MapWanWidget
+            mapId={mapId}
+            wans={wanList}
+            selectedWanId={selectedWanId}
+            modalOpen={wanModalOpen}
+            modalOnly
+            initialAdd={wanModalAdd}
+            onOpenModal={(linkId) => {
+              if (linkId) setSelectedWanId(linkId)
+              setWanModalAdd(false)
+              setWanModalOpen(true)
+            }}
+            onCloseModal={() => {
+              setWanModalOpen(false)
+              setWanModalAdd(false)
+            }}
+            onSelectWan={setSelectedWanId}
+            onFocusNode={focusNode}
+            routerElements={routerElements}
+            canWrite={canWrite}
+            liveTick={liveTick + wanLiveTick}
+            liveByIface={wanLiveByIface}
+            internetProbe={internetProbe}
+            onMapChanged={() => loadMap(true)}
+          />
+        ) : null}
+
+        {/* Figma-style Floating Contextual Selection Bar + Bottom Edit Dock */}
+        {mode === 'edit' && viewKind === 'logical' ? (
+          <div className="map-dock-stack">
+            {selectionCount > 0 ? (
+              <div className="map-selection-bar" role="toolbar" aria-label={t('Acciones de selección')}>
+                <span className="badge status-up mono" style={{ fontSize: 11 }}>
+                  {selectionCount} {t('selec.')}
+                </span>
+                {selectionCount === 1 ? (
+                  <button
+                    type="button"
+                    className="button ghost small"
+                    onClick={() => {
+                      const onlyId = [...selectedRef.current][0]
+                      const el = view.elements.find((item) => item.id === onlyId)
+                      if (!el) return
+                      if (el.kind === 'device') setInspectorId(el.id)
+                      else setPropertyId(el.id)
+                    }}
+                    title={t('Editar propiedades del elemento seleccionado')}
+                  >
+                    <Icon name="edit" size={13} /> {t('Editar')}
+                  </button>
+                ) : null}
+                {selectedConnectableIds.length === 2 ? (
+                  <button
+                    type="button"
+                    className="button primary small"
+                    onClick={() => openLinkBetween(selectedConnectableIds[0], selectedConnectableIds[1])}
+                    title={t('Crear enlace entre los 2 equipos seleccionados')}
+                  >
+                    <Icon name="link" size={13} /> {t('Enlazar (2)')}
+                  </button>
+                ) : null}
+                {selectionCount >= 2 || selectedGroupId ? (
+                  <select
+                    className="toolbar-select compact"
+                    value=""
+                    aria-label={t('Alinear o agrupar selección')}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      if (v === 'dist-h') distribute('horizontal')
+                      else if (v === 'dist-v') distribute('vertical')
+                      else if (v === 'group') void groupSelection()
+                      else if (v === 'ungroup') void ungroupSelection()
+                      else if (v) align(v as AlignMode)
+                      e.target.value = ''
+                    }}
+                  >
+                    <option value="">{t('Alinear…')}</option>
+                    <option value="left" disabled={selectionCount < 2}>{t('Izquierda')}</option>
+                    <option value="center-h" disabled={selectionCount < 2}>{t('Centro horizontal')}</option>
+                    <option value="right" disabled={selectionCount < 2}>{t('Derecha')}</option>
+                    <option value="top" disabled={selectionCount < 2}>{t('Arriba')}</option>
+                    <option value="center-v" disabled={selectionCount < 2}>{t('Centro vertical')}</option>
+                    <option value="bottom" disabled={selectionCount < 2}>{t('Abajo')}</option>
+                    <option value="dist-h" disabled={selectionCount < 3}>{t('Distribuir horizontal')}</option>
+                    <option value="dist-v" disabled={selectionCount < 3}>{t('Distribuir vertical')}</option>
+                    <option value="group" disabled={selectionCount < 2 || Boolean(selectedGroupId)}>{t('Agrupar selección')}</option>
+                    <option value="ungroup" disabled={!selectedGroupId}>{t('Desagrupar')}</option>
+                  </select>
+                ) : null}
+                <button
+                  type="button"
+                  className="button ghost small"
+                  onClick={() => void duplicateSelection()}
+                  title={t('Duplicar (Ctrl+D)')}
+                >
+                  {t('Duplicar')}
+                </button>
+                <button
+                  type="button"
+                  className="button danger small"
+                  onClick={() => void deleteSelection()}
+                  title={t('Eliminar (Supr)')}
+                >
+                  <Icon name="trash" size={14} />
+                </button>
+              </div>
+            ) : null}
+
+            <div className="map-edit-dock" role="toolbar" aria-label={t('Herramientas de edición')}>
+              <div className="segmented" role="group" aria-label={t('Herramienta de puntero')}>
+                <button
+                  type="button"
+                  className={canvasTool === 'select' && !spacePan ? 'active' : ''}
+                  onClick={() => setCanvasTool('select')}
+                  title={t('Modo Puntero (V): seleccionar y mover varios equipos en grupo')}
+                >
+                  ↖ {t('Puntero')}
+                </button>
+                <button
+                  type="button"
+                  className={canvasTool === 'pan' || spacePan ? 'active' : ''}
+                  onClick={() => setCanvasTool('pan')}
+                  title={t('Modo Mano (H o Espacio): mover el mapa')}
+                >
+                  ✋ {t('Mano')}
+                </button>
+              </div>
+
+              <span className="dock-sep" aria-hidden="true" />
+
+              <button
+                type="button"
+                className="button ghost small"
+                onClick={() => setShowAddDevice(true)}
+                title={t('Agregar un equipo al mapa')}
+              >
+                <Icon name="plus" size={14} /> {t('Equipo')}
+              </button>
+
+              <button
+                type="button"
+                className={`button ${linkDraft.active ? 'primary' : 'ghost'} small`}
+                onClick={() => {
+                  setInspectorId(null)
+                  setPropertyId(null)
+                  setLinkDraft((cur) => (cur.active ? { active: false, sourceId: null } : { active: true, sourceId: null }))
+                }}
+                title={t('Crear enlace eligiendo origen y destino')}
+              >
+                <Icon name="link" size={14} /> {linkDraft.active ? t('Cancelar') : t('+ Enlace')}
+              </button>
+
+              <select
+                className="toolbar-select compact"
+                value=""
+                aria-label={t('Agregar figura o fondo')}
+                onChange={(event) => {
+                  const val = event.target.value
+                  event.target.value = ''
+                  if (!val) return
+                  if (val === 'bg-image') {
+                    setShowSettings(true)
+                    return
+                  }
+                  if (val.startsWith('shape:')) {
+                    void addDecor('shape', val.slice(6))
+                    return
+                  }
+                  void addDecor(val as AddableElementKind)
+                }}
+              >
+                <option value="">{t('+ Figura / Fondo…')}</option>
+                <optgroup label={t('Figuras de fondo (estilo Dude)')}>
+                  <option value="shape:zone">{t('Zona / Marco con título')}</option>
+                  <option value="shape:rounded">{t('Cuadro redondeado')}</option>
+                  <option value="shape:rect">{t('Cuadro recto')}</option>
+                  <option value="shape:ellipse">{t('Círculo / Óvalo')}</option>
+                  <option value="shape:cloud">{t('Nube')}</option>
+                  <option value="shape:star">{t('Estrella')}</option>
+                  <option value="shape:diamond">{t('Rombo')}</option>
+                  <option value="shape:hexagon">{t('Hexágono')}</option>
+                </optgroup>
+                <optgroup label={t('Imágenes y mapas')}>
+                  <option value="image">{t('Imagen / Plano flotante')}</option>
+                  <option value="bg-image">{t('Imagen de fondo del mapa…')}</option>
+                </optgroup>
+                <optgroup label={t('Elementos de topología')}>
+                  <option value="network">{t('Red / Nube activa (WAN/VPN)')}</option>
+                  <option value="portal">{t('Submapa (portal)')}</option>
+                  <option value="note">{t('Nota')}</option>
+                  <option value="text">{t('Texto')}</option>
+                </optgroup>
+              </select>
+
+              <span className="dock-sep" aria-hidden="true" />
+
+              <select
+                className="toolbar-select compact"
+                value=""
+                aria-label={t('Auto-ajuste de topología')}
+                onChange={(e) => {
+                  const kind = e.target.value as AutoLayoutKind
+                  if (kind) runAutoLayout(kind)
+                  e.target.value = ''
+                }}
+              >
+                <option value="">{t('Auto-ajuste…')}</option>
+                <option value="hierarchical">{t('Árbol (Jerarquía)')}</option>
+                <option value="star">{t('Estrella (Hub central)')}</option>
+                <option value="grid">{t('Grilla limpia')}</option>
+                <option value="deoverlap">{t('Solo separar pisados')}</option>
+              </select>
+
+              <button
+                type="button"
+                className="button ghost small"
+                onClick={() => void runLinkAutoDiscover()}
+                title={t('Auto-descubrir enlaces por LLDP / CDP / MNDP / ARP / Proxmox')}
+              >
+                🔍 {t('Auto-descubrir')}
+              </button>
+
+              <span className="dock-sep" aria-hidden="true" />
+
+              <div className="tool-group" key={historyFlag}>
+                <button type="button" className="icon-button" onClick={undo} disabled={!canUndo} title={t('Deshacer (Ctrl+Z)')}>
+                  <Icon name="undo" size={15} />
+                </button>
+                <button type="button" className="icon-button" onClick={redo} disabled={!canRedo} title={t('Rehacer (Ctrl+Shift+Z)')}>
+                  <Icon name="redo" size={15} />
+                </button>
+              </div>
+            </div>
           </div>
         ) : null}
 
-        {viewKind === 'logical' ? (
+        {viewKind === 'logical' && mode === 'operation' ? (
           <div className="map-legend-bar" aria-label={t('Leyenda de estados')}>
             <span><i className="dot status-up" /> {t('Operativo')}</span>
             <span><i className="dot status-degraded" /> {t('Degradado')}</span>
@@ -2585,6 +3747,36 @@ function MapPageInner() {
         ) : null}
       </div>
 
+      {hoveredWanNode && !contextMenu ? (() => {
+        const node = displayNodes.find((n) => n.id === hoveredWanNode.nodeId && n.type === 'network')
+        const wanData = (node?.data as { wan?: import('../flow/mapUtils').NetworkNodeWanData } | undefined)?.wan
+        if (!wanData) return null
+        return (
+          <WanNetworkHoverCard
+            wan={wanData}
+            x={hoveredWanNode.x}
+            y={hoveredWanNode.y}
+            onClose={() => setHoveredWanNode(null)}
+          />
+        )
+      })() : null}
+
+      {hoveredVpnNode && !contextMenu ? (() => {
+        const node = displayNodes.find((n) => n.id === hoveredVpnNode.nodeId && n.type === 'network')
+        const vpnData = (node?.data as { vpn?: import('../flow/mapUtils').NetworkNodeVpnData } | undefined)?.vpn
+        if (!vpnData) return null
+        const gwIds = vpnGatewayDeviceIdsForServices(vpnData.services, mapDevices)
+        return (
+          <VpnNetworkHoverCard
+            vpn={vpnData}
+            gatewayDeviceIds={gwIds}
+            x={hoveredVpnNode.x}
+            y={hoveredVpnNode.y}
+            onClose={() => setHoveredVpnNode(null)}
+          />
+        )
+      })() : null}
+
       {hoveredDevice && !contextMenu ? (() => {
         const node = displayNodes.find((n) => n.id === hoveredDevice.nodeId && n.type === 'device')
         if (!node) return null
@@ -2595,14 +3787,33 @@ function MapPageInner() {
             edges={displayEdges}
             x={hoveredDevice.x}
             y={hoveredDevice.y}
+            onClose={() => setHoveredDevice(null)}
           />
         )
       })() : null}
 
-      {hoveredLink && !hoveredDevice && !contextMenu ? (() => {
+      {hoveredLink && !hoveredDevice && !hoveredVpnNode && !contextMenu ? (() => {
         const edge = displayEdges.find((e) => e.id === hoveredLink.edgeId)
         if (!edge?.data) return null
-        return <LinkHoverCard data={edge.data} x={hoveredLink.x} y={hoveredLink.y} />
+        const srcNode = displayNodes.find((n) => n.id === edge.source)
+        const tgtNode = displayNodes.find((n) => n.id === edge.target)
+        const sourceDeviceId = srcNode?.type === 'device' ? (srcNode.data as DeviceNodeData).device.id : undefined
+        const targetDeviceId = tgtNode?.type === 'device' ? (tgtNode.data as DeviceNodeData).device.id : undefined
+        const vpnExitData =
+          (tgtNode?.type === 'network' ? (tgtNode.data as { vpn?: import('../flow/mapUtils').NetworkNodeVpnData }).vpn : undefined) ??
+          (srcNode?.type === 'network' ? (srcNode.data as { vpn?: import('../flow/mapUtils').NetworkNodeVpnData }).vpn : undefined)
+        const vpnGwIds = vpnExitData ? vpnGatewayDeviceIdsForServices(vpnExitData.services, mapDevices) : undefined
+        return (
+          <LinkHoverCard
+            data={edge.data}
+            sourceDeviceId={sourceDeviceId}
+            targetDeviceId={targetDeviceId}
+            vpnGatewayDeviceIds={vpnGwIds}
+            x={hoveredLink.x}
+            y={hoveredLink.y}
+            onClose={() => setHoveredLink(null)}
+          />
+        )
       })() : null}
 
       {contextMenu ? (
@@ -2625,11 +3836,39 @@ function MapPageInner() {
         />
       ) : null}
 
+      {vpnDrawerOpen && !inspectorElement ? (
+        <MapVpnDrawer
+          bindings={vpnBindings}
+          bandwidthById={vpnBandwidthById}
+          mapDevices={mapDevices}
+          canWrite={canWrite}
+          onClose={() => setVpnDrawerOpen(false)}
+          onFocusDevice={(deviceId) => focusDeviceById(deviceId)}
+          onReloadVpns={loadVpns}
+        />
+      ) : null}
+
+      {wifiDrawerOpen ? (
+        <MapWifiDrawer
+          controllers={wifiControllers}
+          initialApMac={wifiDrawerAp?.apMac ?? null}
+          initialApName={wifiDrawerAp?.apName ?? null}
+          onClose={() => setWifiDrawerOpen(false)}
+          onRefresh={() => void loadWifi()}
+        />
+      ) : null}
+
       {inspectorElement ? (
         <DeviceInspector
           element={inspectorElement}
           mode={mode}
           liveTick={liveTick}
+          wifiSummary={inspectorElement.device ? wifiByDeviceId.get(inspectorElement.device.id) : undefined}
+          onOpenWifiModal={
+            inspectorElement.device && wifiByDeviceId.has(inspectorElement.device.id)
+              ? () => openWifiForDevice(inspectorElement.device!.id)
+              : undefined
+          }
           onClose={() => setInspectorId(null)}
           onDeleted={() => {
             setInspectorId(null)
@@ -2639,21 +3878,175 @@ function MapPageInner() {
         />
       ) : null}
 
-      {selectedLink && linkElement ? (
-        <LinkInspector
-          key={linkElement.id}
-          mapId={mapId}
-          link={linkElement}
-          sourceElement={linkSourceElement}
-          targetElement={linkTargetElement}
-          mode={mode}
-          onClose={() => setSelectedLink(null)}
-          onChanged={() => void loadMap(true)}
-          onDeleted={() => {
-            setSelectedLink(null)
-            void loadMap(true)
+      {selectedLink && linkElement ? (() => {
+        const liveEdge = displayEdges.find((e) => e.id === linkElement.id)
+        const liveLink = liveEdge?.data?.metrics
+          ? { ...linkElement, metrics: liveEdge.data.metrics }
+          : linkElement
+        return (
+          <LinkInspector
+            key={linkElement.id}
+            mapId={mapId}
+            link={liveLink}
+            sourceElement={linkSourceElement}
+            targetElement={linkTargetElement}
+            mode={mode}
+            onClose={() => setSelectedLink(null)}
+            onChanged={() => void loadMap(true)}
+            onDeleted={() => {
+              setSelectedLink(null)
+              void loadMap(true)
+            }}
+          />
+        )
+      })() : null}
+
+      {exitEditConfirmOpen ? (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Cambios sin guardar')}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setExitEditConfirmOpen(false)
           }}
-        />
+        >
+          <div className="modal modal-confirm" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <h2>{t('Cambios sin guardar')}</h2>
+                <p>{t('Hiciste cambios en el diseño del mapa. ¿Querés guardarlos antes de volver al modo Operación?')}</p>
+              </div>
+              <PopupCloseButton onClick={() => setExitEditConfirmOpen(false)} label={t('Seguir editando')} />
+            </div>
+            <div className="modal-actions split">
+              <button
+                type="button"
+                className="button danger"
+                onClick={cancelEditMode}
+              >
+                {t('Descartar cambios')}
+              </button>
+              <div className="action-row">
+                <button
+                  type="button"
+                  className="button ghost"
+                  onClick={() => setExitEditConfirmOpen(false)}
+                >
+                  {t('Seguir editando')}
+                </button>
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={() => void commitEditMode()}
+                >
+                  <Icon name="check" size={14} /> {t('Guardar y salir')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {autoDiscoverOpen ? (
+        <div
+          className="inspector-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Auto-descubrir enlaces')}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setAutoDiscoverOpen(false)
+          }}
+        >
+          <aside className="inspector">
+            <div className="inspector-head">
+              <div>
+                <div className="inspector-title">
+                  <h2>🔍 {t('Auto-descubrir enlaces')}</h2>
+                </div>
+                <div className="inspector-sub">
+                  <span>{t('Detecta vecinos reales por LLDP, CDP, MNDP, ARP y Proxmox')}</span>
+                </div>
+              </div>
+              <PopupCloseButton onClick={() => setAutoDiscoverOpen(false)} />
+            </div>
+            <div className="inspector-body stack">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  {autoDiscoverScanning
+                    ? t('Escaneando vecinos SNMP / Proxmox en el mapa…')
+                    : autoDiscoverScanned !== null
+                      ? t('{n} equipos escaneados · {k} enlaces sugeridos', {
+                          n: autoDiscoverScanned,
+                          k: autoDiscoverItems.length,
+                        })
+                      : ''}
+                </span>
+                <div className="action-row">
+                  <button
+                    type="button"
+                    className="button ghost small"
+                    disabled={autoDiscoverScanning}
+                    onClick={() => void runLinkAutoDiscover()}
+                  >
+                    {t('Re-escanear')}
+                  </button>
+                  {autoDiscoverItems.length > 0 ? (
+                    <button
+                      type="button"
+                      className="button primary small"
+                      disabled={autoDiscoverBusy}
+                      onClick={() => void applySuggestedLinks(autoDiscoverItems)}
+                    >
+                      {autoDiscoverBusy ? t('Agregando…') : t('Agregar todos ({n})', { n: autoDiscoverItems.length })}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              {!autoDiscoverScanning && autoDiscoverItems.length === 0 ? (
+                <EmptyState title={t('Sin enlaces nuevos detectados')}>
+                  {t('Todos los vecinos LLDP/CDP/ARP/Proxmox visibles ya están conectados o los equipos no exponen tablas de vecinos.')}
+                </EmptyState>
+              ) : (
+                <div className="stack" style={{ gap: 8 }}>
+                  {autoDiscoverItems.map((s) => (
+                    <div
+                      key={`${s.source_element_id}|${s.target_element_id}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        padding: '8px 10px',
+                        border: '1px solid var(--border)',
+                        borderRadius: 8,
+                        background: 'var(--bg-panel)',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <strong style={{ fontSize: 12.5 }}>
+                          {s.source_name} ↔ {s.target_name}
+                        </strong>
+                        <div className="muted mono" style={{ fontSize: 11 }}>
+                          {s.protocol.toUpperCase()}
+                          {s.source_interface ? ` · ${s.source_interface}` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="button primary tiny"
+                        disabled={autoDiscoverBusy}
+                        onClick={() => void applySuggestedLinks([s])}
+                      >
+                        + {t('Agregar')}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </aside>
+        </div>
       ) : null}
 
       {propertyElement ? (
@@ -2661,8 +4054,9 @@ function MapPageInner() {
           key={propertyElement.id}
           element={propertyElement}
           mode={mode}
-          onClose={() => setSelectedIds(new Set())}
+          onClose={() => setPropertyId(null)}
           onDeleted={() => {
+            setPropertyId(null)
             setSelectedIds(new Set())
             void loadMap(true)
           }}

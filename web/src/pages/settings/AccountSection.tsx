@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { api } from '../../api/client'
 import type { User } from '../../api/types'
 import { useT } from '../../i18n'
+import { formatDateTime, relativeTime } from '../../utils/format'
 import { roleLabel } from '../../utils/roles'
 import { SectionHead } from './common'
 
@@ -79,6 +80,20 @@ export function AccountSection({ user, refreshUser }: Props) {
           <div>
             <span>{t('Rol')}</span>
             <strong>{user ? roleLabel(user.role) : ''}</strong>
+          </div>
+          <div>
+            <span>{t('Sesión actual')}</span>
+            <strong>
+              {formatDateTime(user?.last_login_at)}
+              {user?.last_login_at ? <small className="muted"> · {relativeTime(user.last_login_at)}</small> : null}
+            </strong>
+          </div>
+          <div>
+            <span>{t('Conexión anterior')}</span>
+            <strong>
+              {formatDateTime(user?.previous_login_at)}
+              {user?.previous_login_at ? <small className="muted"> · {relativeTime(user.previous_login_at)}</small> : null}
+            </strong>
           </div>
         </div>
         <form className="form-grid" onSubmit={save} style={{ marginTop: 16 }}>

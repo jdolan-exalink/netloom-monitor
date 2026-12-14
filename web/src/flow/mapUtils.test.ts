@@ -6,6 +6,7 @@ import {
   applyMetricMessage,
   applySecurityBatch,
   computeEdgeLabelPositions,
+  computeOptimalHandles,
   linkUtilization,
   normalizeLineAngle,
   sampleSvgPathAtT,
@@ -172,6 +173,11 @@ describe('map utilities', () => {
     expect(sample!.x).toBeCloseTo(100, 1)
     expect(sample!.y).toBeCloseTo(50, 1)
     expect(sample!.angle).toBe(90)
+
+    // Tiny vertical step jog in the middle of a long horizontal line must stay horizontal (0°).
+    const jog = sampleSvgPathAtT('M 0 100 L 250 100 L 250 104 L 500 104', 0.5)
+    expect(jog).not.toBeNull()
+    expect(jog!.angle).toBe(0)
   })
 
   it('staggers labelT on converging edges so bandwidth gauges do not stack', () => {
@@ -190,5 +196,40 @@ describe('map utilities', () => {
     const ts = computeEdgeLabelPositions(nodes, edges)
     expect(ts.l1).toBe(0.5)
     expect(ts.l2).not.toBe(0.5)
+  })
+
+  it('anchors fan-out leaf links near each leaf device instead of crowding the switch bus', () => {
+    const base = view()
+    base.elements = [
+      element({ id: 'sw', x: 500, y: 120 }),
+      element({ id: 'ap1', device_id: 'd2', device: { ...device, id: 'd2', name: 'AP1' }, x: 0, y: 0 }),
+      element({ id: 'ap2', device_id: 'd3', device: { ...device, id: 'd3', name: 'AP2' }, x: 0, y: 90 }),
+      element({ id: 'ap3', device_id: 'd4', device: { ...device, id: 'd4', name: 'AP3' }, x: 0, y: 180 }),
+      element({ id: 'ap4', device_id: 'd5', device: { ...device, id: 'd5', name: 'AP4' }, x: 0, y: 270 }),
+    ]
+    base.links = [
+      { ...base.links[0], id: 'l1', source_element_id: 'sw', target_element_id: 'ap1' },
+      { ...base.links[0], id: 'l2', source_element_id: 'sw', target_element_id: 'ap2' },
+      { ...base.links[0], id: 'l3', source_element_id: 'sw', target_element_id: 'ap3' },
+      { ...base.links[0], id: 'l4', source_element_id: 'sw', target_element_id: 'ap4' },
+    ]
+    const nodes = toFlowNodes(base, 'operation')
+    const edges = toFlowEdges(base)
+    const ts = computeEdgeLabelPositions(nodes, edges)
+    // Target is each leaf AP while source is the hub switch -> anchors should sit near the target (>= 0.65).
+    expect(ts.l1).toBeGreaterThanOrEqual(0.65)
+    expect(ts.l2).toBeGreaterThanOrEqual(0.65)
+    expect(ts.l3).toBeGreaterThanOrEqual(0.65)
+    expect(ts.l4).toBeGreaterThanOrEqual(0.65)
+  })
+
+  it('auto-orients 4-way connectors to the facing side of neighboring devices', () => {
+    const mk = (x: number, y: number) => ({ position: { x, y }, style: { width: 132, height: 64 } })
+    expect(computeOptimalHandles(mk(0, 0), mk(300, 10))).toEqual({ sourceHandle: 'right', targetHandle: 'left' })
+    expect(computeOptimalHandles(mk(300, 0), mk(0, -10))).toEqual({ sourceHandle: 'left', targetHandle: 'right' })
+    expect(computeOptimalHandles(mk(200, 0), mk(210, 180))).toEqual({ sourceHandle: 'bottom', targetHandle: 'top' })
+    expect(computeOptimalHandles(mk(200, 180), mk(190, 0))).toEqual({ sourceHandle: 'top', targetHandle: 'bottom' })
+    // Wide-card fan-out in a row below still stays bottom→top rather than side-exiting.
+    expect(computeOptimalHandles(mk(500, 200), mk(160, 380))).toEqual({ sourceHandle: 'bottom', targetHandle: 'top' })
   })
 })

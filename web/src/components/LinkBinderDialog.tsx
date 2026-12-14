@@ -5,6 +5,7 @@ import { pickDeviceIcon } from '../flow/DeviceNode'
 import { formatBps } from '../utils/format'
 import { useT } from '../i18n'
 import { Icon } from './Icons'
+import { PopupCloseButton } from './PopupCloseButton'
 
 interface Props {
   source: MapElement
@@ -256,9 +257,7 @@ export function LinkBinderDialog({ source, target, sourceHandle, targetHandle, o
             <h2>{t('Vincular enlace')}</h2>
             <p>{t('Elegí las interfaces/bocas en cada extremo o usá la detección automática por MAC.')}</p>
           </div>
-          <button className="icon-button" onClick={onClose} aria-label={t('Cerrar')}>
-            <Icon name="close" />
-          </button>
+          <PopupCloseButton onClick={onClose} />
         </div>
 
         {source.device?.id && target.device?.id ? (

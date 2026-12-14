@@ -19,6 +19,7 @@ import (
 	"github.com/monitorloom/monitorloom/internal/monitoring"
 	"github.com/monitorloom/monitorloom/internal/realtime"
 	"github.com/monitorloom/monitorloom/internal/store"
+	"github.com/monitorloom/monitorloom/internal/syslog"
 )
 
 func main() {
@@ -65,6 +66,7 @@ func main() {
 	monitor := monitoring.NewService(pool, hub, logger)
 	alertEngine := alerts.NewEngine(st, logger)
 	apiSrv := api.New(cfg, st, issuer, hub, monitor, logger)
+	apiSrv.SetAlertEngine(alertEngine)
 	handler := apiSrv.Router()
 
 	// Real multi-vendor active monitor scheduler (ICMP, TCP, HTTP, DNS, TLS, SNMP).
@@ -75,11 +77,36 @@ func main() {
 	// Real SNMP interface traffic & resource poller for bound map links.
 	if os.Getenv("SNMP_LINK_POLLER") != "false" {
 		poller := monitoring.NewLinkPoller(st, monitor, logger, cfg.DefaultSNMPCommunity, time.Duration(cfg.LinkPollIntervalSec)*time.Second)
+		poller.SetAlertEvaluator(alertEngine)
 		go poller.Start(ctx)
 	}
 	// Real Proxmox VE background poller (host CPU/RAM, bridge link-down rollup, VM/LXC CPU/RAM/RX/TX).
 	if os.Getenv("PROXMOX_POLLER") != "false" {
 		go apiSrv.StartProxmoxPoller(ctx)
+	}
+	// Multi-VPN service poller: online users + per-user traffic history.
+	if os.Getenv("VPN_POLLER") != "false" {
+		go apiSrv.StartVPNPoller(ctx)
+	}
+	// WiFi controllers poller (UniFi & Omada): per-AP connected clients + traffic.
+	if os.Getenv("WIFI_POLLER") != "false" {
+		go apiSrv.StartWiFiPoller(ctx)
+	}
+	// Background PostgreSQL metric_samples retention pruner.
+	go st.StartMetricRetention(ctx, cfg.MetricRetentionDays, logger)
+	// Centralized Syslog (UDP 5514) & SNMP Trap (UDP 5162) receivers.
+	if os.Getenv("SYSLOG_RECEIVER") != "false" {
+		rx := syslog.NewReceiver(st, hub, alertEngine, logger)
+		go rx.StartSyslogUDP(ctx, os.Getenv("SYSLOG_LISTEN_ADDR"))
+		go rx.StartSNMPTrapUDP(ctx, os.Getenv("SNMP_TRAP_LISTEN_ADDR"))
+	}
+	// Automated network device config backups (RouterOS REST snapshots + SHA-256 diff).
+	if os.Getenv("CONFIG_BACKUP_SCHEDULER") != "false" {
+		go apiSrv.StartConfigBackupScheduler(ctx)
+	}
+	// Scheduled SLA reports dispatcher (Telegram / Email / Webhook).
+	if os.Getenv("REPORT_SCHEDULER") != "false" {
+		go apiSrv.StartReportScheduler(ctx)
 	}
 
 	server := &http.Server{

@@ -1,0 +1,21 @@
+# MonitorLoom Production HTTPS Reverse Proxy (Caddy 2)
+# Set MONITORLOOM_DOMAIN in .env (e.g. monitor.empresa.com.ar for automatic Let's Encrypt
+# or https://monitor.local with `tls internal` for private LAN).
+
+{$MONITORLOOM_DOMAIN::443} {
+	{$CADDY_TLS_DIRECTIVE:}
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy web:80 {
+		flush_interval -1
+	}
+}

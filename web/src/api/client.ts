@@ -3,6 +3,8 @@ import type {
   Agent,
   AlertRule,
   AuditEntry,
+  ConfigBackupDetail,
+  ConfigBackupSummary,
   Credential,
   Dashboard,
   Device,
@@ -19,6 +21,7 @@ import type {
   ExtractSubmapResult,
   IPDetail,
   LoginResponse,
+  MaintenanceWindow,
   MapData,
   MapElement,
   MapLink,
@@ -45,13 +48,26 @@ import type {
   ProxmoxSwitchUplink,
   ProxmoxSyncResponse,
   ProxmoxTestResponse,
+  ReconcileInterfacesReport,
+  ReportSchedule,
   SecurityEvent,
   SecuritySummary,
   SetupStatus,
   Site,
   SuggestedLink,
+  SyslogMessage,
+  SystemHealth,
   TunnelsResponse,
   UserSummary,
+  VPNCheckReport,
+  VPNService,
+  VPNServiceInput,
+  SlaReport,
+  VPNTrafficResponse,
+  WanLiveResponse,
+  WiFiCheckReport,
+  WiFiController,
+  WiFiControllerInput,
 } from './types'
 
 const BASE = '/api/v1'
@@ -214,10 +230,71 @@ export const api = {
   dashboard() {
     return request<Dashboard>('/dashboard')
   },
+  slaReport(days = 30) {
+    return request<SlaReport>(`/reports/sla?days=${days}`)
+  },
+  systemHealth() {
+    return request<SystemHealth>('/system/health')
+  },
+  reconcileInterfaces() {
+    return request<ReconcileInterfacesReport>('/system/reconcile-interfaces', { method: 'POST' })
+  },
+  async downloadBackup(): Promise<void> {
+    const token = getToken()
+    const res = await fetch(`${BASE}/system/backup`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `monitorloom-backup-${new Date().toISOString().slice(0, 10)}.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  },
   // Túneles VPN del MikroTik guardado (solo lectura; configured=false cuando
   // todavía no hay uno almacenado).
   tunnels() {
     return request<TunnelsResponse>('/tunnels')
+  },
+  // Servicios VPN multi-proveedor: usuarios en línea y tráfico por usuario.
+  vpnServices() {
+    return request<{ items: VPNService[] }>('/vpn/services')
+  },
+  vpnService(id: string) {
+    return request<VPNService>(`/vpn/services/${id}`)
+  },
+  vpnServiceTraffic(id: string, hours = 24) {
+    return request<VPNTrafficResponse>(`/vpn/services/${id}/traffic${query({ hours })}`)
+  },
+  // Prueba de conexión sin guardar nada (botón "Probar" del formulario).
+  vpnCheck(body: VPNServiceInput) {
+    return request<VPNCheckReport>('/vpn/check', { method: 'POST', body: JSON.stringify(body) })
+  },
+  // Resuelve el endpoint de token de un IdP a partir del issuer (OpenID
+  // discovery): el formulario lo rellena solo.
+  vpnDiscover(body: { issuer: string; verify_tls?: boolean }) {
+    return request<{
+      ok: boolean
+      issuer?: string
+      token_endpoint?: string
+      error?: string
+    }>('/vpn/discover', { method: 'POST', body: JSON.stringify(body) })
+  },
+  createVPNService(body: VPNServiceInput) {
+    return request<VPNService>('/vpn/services', { method: 'POST', body: JSON.stringify(body) })
+  },
+  updateVPNService(id: string, body: VPNServiceInput) {
+    return request<VPNService>(`/vpn/services/${id}`, { method: 'PUT', body: JSON.stringify(body) })
+  },
+  deleteVPNService(id: string) {
+    return request<{ deleted: boolean }>(`/vpn/services/${id}`, { method: 'DELETE' })
+  },
+  refreshVPNService(id: string) {
+    return request<VPNCheckReport>(`/vpn/services/${id}/refresh`, { method: 'POST' })
   },
   sites() {
     return request<{ items: Site[] }>('/sites')
@@ -514,6 +591,14 @@ export const api = {
   suggestMapLinks(mapId: string) {
     return request<{ items: SuggestedLink[]; scanned: number }>(`/maps/${mapId}/suggest-links`)
   },
+  mapWanLive(mapId: string, interfaceIds?: string[]) {
+    const ids = interfaceIds && interfaceIds.length > 0 ? interfaceIds.join(',') : undefined
+    return request<WanLiveResponse>(`/maps/${mapId}/wan/live${query({ interface_ids: ids })}`)
+  },
+  mapLinksLive(mapId: string, interfaceIds?: string[]) {
+    const ids = interfaceIds && interfaceIds.length > 0 ? interfaceIds.join(',') : undefined
+    return request<WanLiveResponse>(`/maps/${mapId}/links/live${query({ interface_ids: ids })}`)
+  },
   securityEvents(params: { device_id?: string; kind?: string; src_ip?: string; limit?: number; offset?: number } = {}) {
     return request<{ items: SecurityEvent[] }>(`/security/events${query(params)}`)
   },
@@ -631,5 +716,83 @@ export const api = {
   },
   auditLog(params: { limit?: number; offset?: number } = {}) {
     return request<{ items: AuditEntry[] }>(`/audit-log${query(params)}`)
+  },
+  maintenanceWindows() {
+    return request<{ items: MaintenanceWindow[] }>('/maintenance')
+  },
+  createMaintenanceWindow(body: {
+    name: string
+    scope?: 'global' | 'site' | 'device'
+    device_id?: string
+    duration_minutes?: number
+    starts_at?: string
+    ends_at?: string
+    reason?: string
+    suppress_alerts?: boolean
+  }) {
+    return request<MaintenanceWindow>('/maintenance', { method: 'POST', body: JSON.stringify(body) })
+  },
+  deleteMaintenanceWindow(id: string) {
+    return request<{ deleted: boolean }>(`/maintenance/${id}`, { method: 'DELETE' })
+  },
+  syslogMessages(params: { protocol?: string; severity?: string; q?: string; limit?: number } = {}) {
+    return request<{ items: SyslogMessage[] }>(`/syslog${query(params)}`)
+  },
+  testSyslogMessage(body: { protocol?: 'syslog' | 'snmp_trap'; severity?: string; message?: string } = {}) {
+    return request<SyslogMessage>('/syslog/test', { method: 'POST', body: JSON.stringify(body) })
+  },
+  configBackups() {
+    return request<{ items: ConfigBackupSummary[] }>('/config-backups')
+  },
+  configBackup(id: string) {
+    return request<ConfigBackupDetail>(`/config-backups/${id}`)
+  },
+  runConfigBackups() {
+    return request<{ created: ConfigBackupSummary[]; errors: string[] }>('/config-backups/run', { method: 'POST' })
+  },
+  reportSchedules() {
+    return request<{ items: ReportSchedule[] }>('/reports/schedules')
+  },
+  createReportSchedule(body: {
+    name: string
+    frequency: 'daily' | 'weekly' | 'monthly'
+    day_of_week?: number
+    hour_utc?: number
+    days_window?: number
+    channel_ids: string[]
+    enabled?: boolean
+  }) {
+    return request<ReportSchedule>('/reports/schedules', { method: 'POST', body: JSON.stringify(body) })
+  },
+  deleteReportSchedule(id: string) {
+    return request<{ deleted: boolean }>(`/reports/schedules/${id}`, { method: 'DELETE' })
+  },
+  sendReportScheduleNow(id: string) {
+    return request<{ sent: number; summary: string; details: string[] }>(`/reports/schedules/${id}/send-now`, {
+      method: 'POST',
+    })
+  },
+  wifiControllers() {
+    return request<{ items: WiFiController[] }>('/wifi/controllers')
+  },
+  wifiController(id: string) {
+    return request<WiFiController>(`/wifi/controllers/${id}`)
+  },
+  wifiCheck(body: WiFiControllerInput) {
+    return request<WiFiCheckReport>('/wifi/check', { method: 'POST', body: JSON.stringify(body) })
+  },
+  createWiFiController(body: WiFiControllerInput) {
+    return request<WiFiController>('/wifi/controllers', { method: 'POST', body: JSON.stringify(body) })
+  },
+  updateWiFiController(id: string, body: WiFiControllerInput) {
+    return request<WiFiController>(`/wifi/controllers/${id}`, { method: 'PUT', body: JSON.stringify(body) })
+  },
+  deleteWiFiController(id: string) {
+    return request<{ deleted: boolean }>(`/wifi/controllers/${id}`, { method: 'DELETE' })
+  },
+  refreshWiFiController(id: string) {
+    return request<{ ok: boolean; error?: string; controller?: WiFiController }>(`/wifi/controllers/${id}/refresh`, {
+      method: 'POST',
+    })
   },
 }

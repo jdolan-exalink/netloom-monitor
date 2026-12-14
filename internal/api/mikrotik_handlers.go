@@ -69,8 +69,27 @@ type MikroTikLiveResponse struct {
 	IPsec      []Tunnel             `json:"ipsec"`
 	WireGuard  []MikroTikWGPeer     `json:"wireguard"`
 	PPPActive  []MikroTikPPPSession `json:"ppp_active"`
+	Queues     []MikroTikQueue      `json:"queues"`
+	Conntrack  *MikroTikConntrack   `json:"conntrack,omitempty"`
 	Firewall   MikroTikFirewallInfo `json:"firewall"`
 	Logs       []MikroTikLogEntry   `json:"logs"`
+}
+
+type MikroTikQueue struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Target   string `json:"target"`
+	MaxLimit string `json:"max_limit"`
+	Rate     string `json:"rate"`
+	Bytes    string `json:"bytes"`
+	Disabled bool   `json:"disabled"`
+	Comment  string `json:"comment,omitempty"`
+}
+
+type MikroTikConntrack struct {
+	Enabled      string `json:"enabled"`
+	TotalEntries int64  `json:"total_entries"`
+	MaxEntries   int64  `json:"max_entries"`
 }
 
 type MikroTikSystemInfo struct {
@@ -647,6 +666,7 @@ func (a *API) deviceMikrotikLive(w http.ResponseWriter, r *http.Request) {
 			IPsec:      []Tunnel{},
 			WireGuard:  []MikroTikWGPeer{},
 			PPPActive:  []MikroTikPPPSession{},
+			Queues:     []MikroTikQueue{},
 			Firewall:   MikroTikFirewallInfo{AddressLists: map[string]int{}},
 			Logs:       []MikroTikLogEntry{},
 		})
@@ -749,6 +769,7 @@ func collectMikrotikLive(ctx context.Context, client *routeros.Client, host stri
 		IPsec:      []Tunnel{},
 		WireGuard:  []MikroTikWGPeer{},
 		PPPActive:  []MikroTikPPPSession{},
+		Queues:     []MikroTikQueue{},
 		Firewall:   MikroTikFirewallInfo{AddressLists: map[string]int{}},
 		Logs:       []MikroTikLogEntry{},
 	}
@@ -781,6 +802,8 @@ func collectMikrotikLive(ctx context.Context, client *routeros.Client, host stri
 		fwNAT     []map[string]any
 		fwMangle  []map[string]any
 		fwAddrLst []map[string]any
+		queuesRaw []map[string]any
+		ctRaw     map[string]any
 		logsRaw   []map[string]any
 	)
 
@@ -811,6 +834,8 @@ func collectMikrotikLive(ctx context.Context, client *routeros.Client, host stri
 	fetch(func() { fwNAT, _ = client.Get(ctx, "/ip/firewall/nat") })
 	fetch(func() { fwMangle, _ = client.Get(ctx, "/ip/firewall/mangle") })
 	fetch(func() { fwAddrLst, _ = client.Get(ctx, "/ip/firewall/address-list") })
+	fetch(func() { queuesRaw, _ = client.Get(ctx, "/queue/simple") })
+	fetch(func() { ctRaw, _ = client.GetOne(ctx, "/ip/firewall/connection/tracking") })
 	fetch(func() { logsRaw, _ = client.Get(ctx, "/log") })
 	wg.Wait()
 
@@ -969,6 +994,29 @@ func collectMikrotikLive(ctx context.Context, client *routeros.Client, host stri
 		listName := stringField(row, "list")
 		if listName != "" {
 			out.Firewall.AddressLists[listName]++
+		}
+	}
+
+	for i, row := range queuesRaw {
+		if i >= 120 {
+			break
+		}
+		out.Queues = append(out.Queues, MikroTikQueue{
+			ID:       stringField(row, ".id", "id"),
+			Name:     stringField(row, "name"),
+			Target:   stringField(row, "target"),
+			MaxLimit: stringField(row, "max-limit"),
+			Rate:     stringField(row, "rate"),
+			Bytes:    stringField(row, "bytes"),
+			Disabled: boolField(row, "disabled"),
+			Comment:  stringField(row, "comment"),
+		})
+	}
+	if ctRaw != nil {
+		out.Conntrack = &MikroTikConntrack{
+			Enabled:      stringField(ctRaw, "enabled", "active-ipv4"),
+			TotalEntries: int64Field(ctRaw, "total-entries"),
+			MaxEntries:   int64Field(ctRaw, "max-entries"),
 		}
 	}
 

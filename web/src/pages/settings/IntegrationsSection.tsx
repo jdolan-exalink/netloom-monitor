@@ -7,14 +7,17 @@ import type {
   MikrotikCheckResult,
   OpnsenseReport,
   SetupStatus,
+  TunnelsResponse,
 } from '../../api/types'
 import { Icon } from '../../components/Icons'
 import { useT } from '../../i18n'
+import { relativeTime } from '../../utils/format'
 import { ResultBox, SectionHead, StatusChip } from './common'
 
 interface Props {
   status: SetupStatus | null
   devices: Device[]
+  tunnels?: TunnelsResponse | null
   reload: () => Promise<void>
 }
 
@@ -102,7 +105,9 @@ function MikrotikCard({ configured, reload }: { configured: boolean; reload: () 
     setError('')
     try {
       const result = await api.mikrotikApply({ ...body(), confirm: true })
-      setApplied(result.applied)
+      setApplied(result.applied ?? [])
+      const refreshed = await api.mikrotikCheck(body()).catch(() => null)
+      if (refreshed) setReport(refreshed)
       await reload()
     } catch (err) {
       setError(fail(err, t('No se pudieron aplicar las reglas en MikroTik')))
@@ -212,23 +217,24 @@ function MikrotikCard({ configured, reload }: { configured: boolean; reload: () 
           <span>&nbsp;</span>
           <div className="setup-actions">
             <button className="button primary" type="submit" disabled={Boolean(busy) || !ready}>
-              {busy === 'check' ? t('Verificando…') : t('Verificar conexión')}
+              {busy === 'check' ? t('Verificando…') : t('1. Verificar conexión')}
+            </button>
+            <button
+              className={`button ${report?.reachable ? 'primary' : 'ghost'}`}
+              type="button"
+              disabled={Boolean(busy) || !ready}
+              onClick={() => void saveCredential()}
+            >
+              {busy === 'credential' ? t('Guardando…') : t('2. Guardar credencial')}
             </button>
             <button
               className="button ghost"
               type="button"
               disabled={Boolean(busy) || !ready || !report?.reachable}
               onClick={() => void applyRules()}
+              title={t('Opcional: crea regla PSD de detección de escaneos y sube buffer de logs (requiere permiso write en RouterOS)')}
             >
-              {busy === 'apply' ? t('Aplicando…') : t('Aplicar reglas')}
-            </button>
-            <button
-              className="button ghost"
-              type="button"
-              disabled={Boolean(busy) || !ready}
-              onClick={() => void saveCredential()}
-            >
-              {busy === 'credential' ? t('Guardando…') : t('Guardar credencial')}
+              {busy === 'apply' ? t('Aplicando…') : t('3. Aplicar reglas (opcional)')}
             </button>
           </div>
         </div>
@@ -251,27 +257,29 @@ function MikrotikCard({ configured, reload }: { configured: boolean; reload: () 
             ) : null}
           </div>
           {report.error ? <ResultBox kind="error" title={report.error} /> : null}
-          <ul className="setup-checks">
-            {report.checks.map((item) => (
-              <li key={item.id} className={`setup-check ${item.ok ? 'ok' : 'fail'}`}>
-                <Icon name={item.ok ? 'check' : 'close'} size={16} />
-                <div>
-                  <div className="setup-check-head">
-                    <strong>{item.label}</strong>
-                    <span className={`badge ${item.ok ? '' : 'warning'}`}>
-                      {item.ok ? 'OK' : item.fixable ? t('Corregible') : t('Revisar')}
-                    </span>
+          {(report.checks ?? []).length > 0 ? (
+            <ul className="setup-checks">
+              {(report.checks ?? []).map((item) => (
+                <li key={item.id} className={`setup-check ${item.ok ? 'ok' : 'fail'}`}>
+                  <Icon name={item.ok ? 'check' : 'close'} size={16} />
+                  <div>
+                    <div className="setup-check-head">
+                      <strong>{item.label}</strong>
+                      <span className={`badge ${item.ok ? '' : 'warning'}`}>
+                        {item.ok ? 'OK' : item.fixable ? t('Corregible') : t('Revisar')}
+                      </span>
+                    </div>
+                    {item.detail ? <p className="hint">{item.detail}</p> : null}
                   </div>
-                  {item.detail ? <p className="hint">{item.detail}</p> : null}
-                </div>
-              </li>
-            ))}
-          </ul>
-          {report.proposed_changes.length > 0 ? (
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {(report.proposed_changes ?? []).length > 0 ? (
             <div>
               <p className="section-title">{t('Se aplicará')}</p>
               <ul className="bullet-list">
-                {report.proposed_changes.map((change) => (
+                {(report.proposed_changes ?? []).map((change) => (
                   <li key={change.id}>{change.description}</li>
                 ))}
               </ul>
@@ -284,13 +292,13 @@ function MikrotikCard({ configured, reload }: { configured: boolean; reload: () 
         <ResultBox
           kind="ok"
           title={
-            applied.length === 0
+            (applied ?? []).length === 0
               ? t('El equipo ya estaba al día')
-              : t('{n} cambio(s) aplicados', { n: applied.length })
+              : t('{n} cambio(s) aplicados', { n: (applied ?? []).length })
           }
         >
           <ul className="setup-log">
-            {applied.map((change) => (
+            {(applied ?? []).map((change) => (
               <li key={change.id}>
                 <Icon name="check" size={14} />
                 <span>
@@ -696,23 +704,156 @@ function DudeCard({ deviceCount, reload }: { deviceCount: number; reload: () => 
 
 /* ------------------------------------------------------------------ section */
 
-export function IntegrationsSection({ status, devices, reload }: Props) {
+type IntegrationTab = 'mikrotik' | 'opnsense' | 'dude' | 'tunnels'
+
+export function IntegrationsSection({ status, devices, tunnels, reload }: Props) {
   const t = useT()
+  const [activeTab, setActiveTab] = useState<IntegrationTab>('mikrotik')
   const configured = [status?.mikrotik_configured, status?.opnsense_configured].filter(Boolean).length
+  const tunnelItems = tunnels?.items ?? []
+  const activeTunnels = tunnelItems.filter((item) => item.active).length
+  const readyTunnels = tunnelItems.filter((item) => !item.disabled).length
 
   return (
     <>
       <SectionHead
         title={t('Integraciones')}
         description={t(
-          'Los equipos que NetLoom Monitor monitorea y el inventario existente. {n}/2 integraciones activas: MikroTik y OPNsense, más la importación desde The Dude.',
+          'Conectá tus routers, firewalls e importación de The Dude desde pestañas ordenadas. {n}/2 integraciones activas.',
           { n: configured },
         )}
       />
+
+      <div className="integration-tabs" role="tablist" aria-label={t('Integraciones disponibles')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'mikrotik'}
+          className={`integration-tab${activeTab === 'mikrotik' ? ' active' : ''}`}
+          onClick={() => setActiveTab('mikrotik')}
+        >
+          <span className={`dot ${status?.mikrotik_configured ? 'status-up' : 'status-unknown'}`} />
+          <div>
+            <strong>MikroTik RouterOS</strong>
+            <small>{status?.mikrotik_configured ? t('Configurado') : t('Pendiente')}</small>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'opnsense'}
+          className={`integration-tab${activeTab === 'opnsense' ? ' active' : ''}`}
+          onClick={() => setActiveTab('opnsense')}
+        >
+          <span className={`dot ${status?.opnsense_configured ? 'status-up' : 'status-unknown'}`} />
+          <div>
+            <strong>OPNsense</strong>
+            <small>{status?.opnsense_configured ? t('Configurado') : t('Pendiente')}</small>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'dude'}
+          className={`integration-tab${activeTab === 'dude' ? ' active' : ''}`}
+          onClick={() => setActiveTab('dude')}
+        >
+          <span className={`dot ${(status?.device_count ?? 0) > 0 ? 'status-up' : 'status-unknown'}`} />
+          <div>
+            <strong>The Dude</strong>
+            <small>{t('{n} equipos', { n: status?.device_count ?? 0 })}</small>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'tunnels'}
+          className={`integration-tab${activeTab === 'tunnels' ? ' active' : ''}`}
+          onClick={() => setActiveTab('tunnels')}
+        >
+          <span className={`dot ${activeTunnels > 0 ? 'status-up' : 'status-unknown'}`} />
+          <div>
+            <strong>{t('Túneles IPsec')}</strong>
+            <small>
+              {tunnels?.configured ? t('{a}/{b} activos', { a: activeTunnels, b: readyTunnels }) : t('Sin MikroTik')}
+            </small>
+          </div>
+        </button>
+      </div>
+
       <div className="settings-stack">
-        <MikrotikCard configured={Boolean(status?.mikrotik_configured)} reload={reload} />
-        <OpnsenseCard configured={Boolean(status?.opnsense_configured)} devices={devices} reload={reload} />
-        <DudeCard deviceCount={status?.device_count ?? 0} reload={reload} />
+        {activeTab === 'mikrotik' ? (
+          <MikrotikCard configured={Boolean(status?.mikrotik_configured)} reload={reload} />
+        ) : null}
+        {activeTab === 'opnsense' ? (
+          <OpnsenseCard configured={Boolean(status?.opnsense_configured)} devices={devices} reload={reload} />
+        ) : null}
+        {activeTab === 'dude' ? (
+          <DudeCard deviceCount={status?.device_count ?? 0} reload={reload} />
+        ) : null}
+        {activeTab === 'tunnels' ? (
+          <section className="panel integration-card">
+            <CardHead
+              icon="plug"
+              title={t('Túneles IPsec (MikroTik)')}
+              description={t('Estado en vivo de los peers IPsec configurados en el router MikroTik vinculado.')}
+              chip={
+                <StatusChip
+                  state={tunnels?.configured && activeTunnels > 0 ? 'ok' : tunnels?.error ? 'error' : 'pending'}
+                  label={
+                    tunnels?.configured && activeTunnels > 0
+                      ? t('{a}/{b} activos', { a: activeTunnels, b: readyTunnels })
+                      : tunnels?.configured
+                        ? t('Sin túneles activos')
+                        : t('Sin configurar')
+                  }
+                />
+              }
+            />
+            {!tunnels ? (
+              <p className="hint">{t('Cargando…')}</p>
+            ) : !tunnels.configured ? (
+              <div className="summary-empty">
+                <p className="hint">
+                  {t('Guardá primero la credencial de MikroTik en la pestaña MikroTik RouterOS para leer sus túneles IPsec.')}
+                </p>
+                <button
+                  type="button"
+                  className="button primary small"
+                  onClick={() => setActiveTab('mikrotik')}
+                >
+                  {t('Ir a MikroTik RouterOS')}
+                </button>
+              </div>
+            ) : tunnels.error ? (
+              <div className="form-error">{tunnels.error}</div>
+            ) : tunnelItems.length === 0 ? (
+              <p className="hint">{t('El router no tiene peers IPsec configurados.')}</p>
+            ) : (
+              <div className="tunnel-list">
+                {tunnelItems.map((tunnel) => (
+                  <div key={tunnel.id} className="tunnel-row">
+                    <span className={`dot ${tunnel.active ? 'status-up' : 'status-down'}`} />
+                    <span className="tunnel-name" title={tunnel.remote}>
+                      {tunnel.name}
+                    </span>
+                    <strong className="mono muted">{tunnel.remote}</strong>
+                    <small className="muted">
+                      {tunnel.disabled
+                        ? t('Desactivado')
+                        : tunnel.active
+                          ? t('Activo {when}', { when: relativeTime(tunnel.connected_since ?? null) })
+                          : t('Inactivo')}
+                    </small>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        ) : null}
       </div>
     </>
   )

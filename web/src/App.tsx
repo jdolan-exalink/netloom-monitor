@@ -1,23 +1,27 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { api } from './api/client'
 import { AuthProvider, useAuth } from './auth/AuthContext'
 import { AppShell } from './components/AppShell'
-import { RealtimeProvider } from './realtime/RealtimeContext'
-import { AgentsPage } from './pages/AgentsPage'
-import { DashboardPage } from './pages/DashboardPage'
-import { DevicesPage } from './pages/DevicesPage'
-import { DiscoveryPage } from './pages/DiscoveryPage'
-import { EventsPage } from './pages/EventsPage'
-import { LoginPage } from './pages/LoginPage'
-import { MapPage } from './pages/MapPage'
-import { MapsPage } from './pages/MapsPage'
-import { NotificationsPage } from './pages/NotificationsPage'
-import { SecurityPage } from './pages/SecurityPage'
-import { ServicesPage } from './pages/ServicesPage'
-import { SettingsPage } from './pages/SettingsPage'
 import { useT } from './i18n'
-import { SetupPage } from './pages/SetupPage'
+import { RealtimeProvider } from './realtime/RealtimeContext'
+import { LoginPage } from './pages/LoginPage'
+import { DashboardPage } from './pages/DashboardPage'
+
+const AgentsPage = lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })))
+const DevicesPage = lazy(() => import('./pages/DevicesPage').then((m) => ({ default: m.DevicesPage })))
+const DiscoveryPage = lazy(() => import('./pages/DiscoveryPage').then((m) => ({ default: m.DiscoveryPage })))
+const EventsPage = lazy(() => import('./pages/EventsPage').then((m) => ({ default: m.EventsPage })))
+const KioskPage = lazy(() => import('./pages/KioskPage').then((m) => ({ default: m.KioskPage })))
+const MapPage = lazy(() => import('./pages/MapPage').then((m) => ({ default: m.MapPage })))
+const MapsPage = lazy(() => import('./pages/MapsPage').then((m) => ({ default: m.MapsPage })))
+const NotificationsPage = lazy(() =>
+  import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })),
+)
+const SecurityPage = lazy(() => import('./pages/SecurityPage').then((m) => ({ default: m.SecurityPage })))
+const ServicesPage = lazy(() => import('./pages/ServicesPage').then((m) => ({ default: m.ServicesPage })))
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })))
+const SetupPage = lazy(() => import('./pages/SetupPage').then((m) => ({ default: m.SetupPage })))
 
 function BootSplash() {
   return (
@@ -67,7 +71,9 @@ function ProtectedLayout() {
   return (
     <BootGate>
       <AppShell>
-        <Outlet />
+        <Suspense fallback={<div className="loading-block">Cargando vista…</div>}>
+          <Outlet />
+        </Suspense>
       </AppShell>
     </BootGate>
   )
@@ -88,24 +94,27 @@ export function App() {
   return (
     <AuthProvider>
       <RealtimeProvider>
-        <Routes>
-          <Route path="/login" element={<BootGate><LoginPage /></BootGate>} />
-          <Route path="/setup" element={<SetupPage />} />
-          <Route element={<ProtectedLayout />}>
-            <Route path="/" element={<DashboardPage />} />
-            <Route path="/maps" element={<MapsPage />} />
-            <Route path="/maps/:mapId" element={<MapPage />} />
-            <Route path="/devices" element={<DevicesPage />} />
-            <Route path="/discovery" element={<DiscoveryPage />} />
-            <Route path="/services" element={<ServicesPage />} />
-            <Route path="/security" element={<SecurityPage />} />
-            <Route path="/events" element={<EventsPage />} />
-            <Route path="/notifications" element={<NotificationsPage />} />
-            <Route path="/agents" element={<AgentsPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="*" element={<NotFound />} />
-          </Route>
-        </Routes>
+        <Suspense fallback={<BootSplash />}>
+          <Routes>
+            <Route path="/login" element={<BootGate><LoginPage /></BootGate>} />
+            <Route path="/setup" element={<SetupPage />} />
+            <Route path="/kiosk" element={<BootGate><KioskPage /></BootGate>} />
+            <Route element={<ProtectedLayout />}>
+              <Route path="/" element={<DashboardPage />} />
+              <Route path="/maps" element={<MapsPage />} />
+              <Route path="/maps/:mapId" element={<MapPage />} />
+              <Route path="/devices" element={<DevicesPage />} />
+              <Route path="/discovery" element={<DiscoveryPage />} />
+              <Route path="/services" element={<ServicesPage />} />
+              <Route path="/security" element={<SecurityPage />} />
+              <Route path="/events" element={<EventsPage />} />
+              <Route path="/notifications" element={<NotificationsPage />} />
+              <Route path="/agents" element={<AgentsPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="*" element={<NotFound />} />
+            </Route>
+          </Routes>
+        </Suspense>
       </RealtimeProvider>
     </AuthProvider>
   )

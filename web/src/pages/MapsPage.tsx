@@ -5,6 +5,7 @@ import type { MapPreview, MapSummary } from '../api/types'
 import { PageHeader } from '../components/AppShell'
 import { useAuth } from '../auth/AuthContext'
 import { Icon } from '../components/Icons'
+import { PopupCloseButton } from '../components/PopupCloseButton'
 import { EmptyState } from '../components/Indicators'
 import { relativeTime } from '../utils/format'
 import { useT } from '../i18n'
@@ -230,9 +231,7 @@ export function MapsPage() {
                 <h2>{t('Nuevo mapa')}</h2>
                 <p>{t('Los submapas heredan la jerarquía del mapa padre.')}</p>
               </div>
-              <button className="icon-button" onClick={() => setShowCreate(false)} aria-label={t('Cerrar')}>
-                <Icon name="close" />
-              </button>
+              <PopupCloseButton onClick={() => setShowCreate(false)} />
             </div>
             <label className="field">
               <span>{t('Nombre')}</span>

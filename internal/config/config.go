@@ -32,6 +32,7 @@ type Config struct {
 	CORSOrigins          []string
 	DefaultSNMPCommunity string
 	LinkPollIntervalSec  int
+	MetricRetentionDays  int
 
 	// First-run bootstrap (see internal/bootstrap). The admin email and
 	// password are credentials: they are read from the environment, never
@@ -60,6 +61,10 @@ func Load() (Config, error) {
 	cfg.LinkPollIntervalSec, _ = strconv.Atoi(env("LINK_POLL_INTERVAL_SECONDS", "15"))
 	if cfg.LinkPollIntervalSec < 5 {
 		cfg.LinkPollIntervalSec = 15
+	}
+	cfg.MetricRetentionDays, _ = strconv.Atoi(env("METRIC_RETENTION_DAYS", "30"))
+	if cfg.MetricRetentionDays < 1 {
+		cfg.MetricRetentionDays = 30
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("CORS_ORIGINS")); raw != "" {

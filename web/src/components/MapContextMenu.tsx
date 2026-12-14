@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { DiagnosticResult } from '../api/types'
 import { useT } from '../i18n'
-import { Icon } from './Icons'
+import { PopupCloseButton } from './PopupCloseButton'
 
 export interface ContextMenuItem {
   id: string
@@ -43,7 +43,10 @@ export function MapContextMenu({ x, y, title, items, onClose }: MenuProps) {
 
   return (
     <div ref={ref} className="map-context-menu" style={{ left, top }} role="menu">
-      {title ? <div className="map-context-title">{title}</div> : null}
+      <div className="map-context-head">
+        <span className="map-context-title">{title || 'Acciones'}</span>
+        <PopupCloseButton size="sm" onClick={onClose} />
+      </div>
       {items.map((item) => (
         <div key={item.id}>
           {item.dividerBefore ? <div className="map-context-divider" /> : null}
@@ -90,9 +93,7 @@ export function DiagnosticModal({ title, loading, result, error, onClose }: Diag
               </p>
             ) : null}
           </div>
-          <button className="icon-button" onClick={onClose} aria-label={t('Cerrar')}>
-            <Icon name="close" />
-          </button>
+          <PopupCloseButton onClick={onClose} />
         </div>
         {loading ? <div className="loading-block">{t('Ejecutando diagnóstico en vivo…')}</div> : null}
         {error ? <div className="form-error">{error}</div> : null}

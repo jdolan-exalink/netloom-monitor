@@ -2,6 +2,31 @@
 
 All notable changes to **NetLoom Monitor** will be documented in this file.
 
+## [0.1.0] - 2026-12-14
+
+First minor milestone of **Netloom Monitor** (`https://github.com/jdolan-exalink/netloom-monitor`) with one-line `curl | sudo bash` installer, WiFi controllers (UniFi & Omada), enterprise NOC operations, multi-provider VPN & WAN live telemetry, and NetLoom 2.0 themes.
+
+### Added
+- **One-line `curl` installer & `monitorloom` CLI** (`install.sh`): installs Docker/Compose on fresh Linux hosts, generates hardened `.env` secrets (`0600`), configures optional HTTPS via Caddy (`docker-compose.prod.yml`), schedules daily PostgreSQL backups (`scripts/backup-postgres.sh`), and installs `/usr/local/bin/monitorloom`.
+- **WiFi Controllers (Ubiquiti UniFi & TP-Link Omada)** (`internal/wifi`, `/api/v1/wifi/*`, `Configuración → WiFi`):
+  - Native support for self-hosted UniFi Network Server (`:8443`), UniFi OS/UDM (`:443`), and TP-Link Omada Software/OC200/OC300 (`:8043`).
+  - Automatic AP matching on topology maps with per-AP connected client badges, rich hover detail, and wide live clients modal (SSID, VLAN, band, channel, signal dBm/%, uptime, live `↓/↑` bps & transferred bytes).
+- **Live WAN & VPN Widgets + Multi-Provider VPN Monitoring** (`/api/v1/vpn/services`, `/api/v1/maps/{id}/wan/live`):
+  - **NetBird** (PAT / OAuth / password), **NetLoom 2.0**, **MikroTik WireGuard**, and **OPNsense WireGuard** with online peers, session duration, per-client traffic, and direct web admin links.
+  - Real-time 1 s WAN bandwidth widgets with multi-ISP switching, 5m/1h/24h histograms, and transferred GB stats on both Map and Dashboard.
+- **Enterprise NOC Operations**:
+  - **Smart Alerts & Maintenance Windows** (`maintenance_windows` + 1-click 2 h silencing from `DeviceInspector`).
+  - **Centralized Syslog (UDP 5514) & SNMP v1/v2c Traps (UDP 5162)** zero-dependency Go receiver with live WebSocket stream (`Eventos → Syslog y SNMP Traps`).
+  - **Automated Network Config Backups (Oxidized-style)** via RouterOS 7 REST with SHA-256 change detection, visual line-by-line Diff viewer, and `.rsc` download (`Configuración → Sistema`).
+  - **Rotating NOC TV / Kiosk Mode (`/kiosk`)** cycling Dashboard, Main Topology Map, and Security/AttackMap.
+  - **Scheduled SLA Reports** (daily/weekly/monthly dispatch to Telegram/Email/Webhook + CSV & printable PDF export).
+- **NetLoom 2.0 UI/UX & Performance**:
+  - 6 themes (`NetLoom Dark`, `OLED Midnight`, `Emerald NOC`, `Nordic Slate`, `Amber Ops`, `NetLoom Light`), refreshed SVG iconography, unified `<PopupCloseButton />`, circular device compaction counter badges, always-horizontal readable link traffic pills with leaf-side anti-collision placement, and 100× faster indexed parallel Dashboard SQL queries (`~4,090 ms → ~36 ms`).
+
+### Fixed
+- RouterOS 7 REST API `PATCH`/`PUT` firewall & PSD rule application (`internal/routeros`), plus automatic MikroTik `device_id` resolution for the AttackMap worker.
+- Widened `DeviceInspector` modal with non-clipping wrapped tabs and inline status badges.
+
 ## [0.0.1] - 2026-12-12
 
 Initial public release of **NetLoom Monitor** — interactive NOC topology mapping, real-time multi-vendor telemetry, Proxmox VE cluster integration, MikroTik RouterOS 7 live inspection, and The Dude import.

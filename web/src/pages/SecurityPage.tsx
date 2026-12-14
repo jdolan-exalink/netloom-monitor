@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import type { IPDetail, SecurityEvent, SecurityKind, SecuritySummary, SourceCount } from '../api/types'
 import { PageHeader } from '../components/AppShell'
 import { Icon } from '../components/Icons'
+import { PopupCloseButton } from '../components/PopupCloseButton'
 import { EmptyState, SeverityBadge } from '../components/Indicators'
 import { useT } from '../i18n'
 import {
@@ -266,9 +267,7 @@ function IPDetailPanel({ detail, onClose }: { detail: IPDetail; onClose: () => v
             <span>{t('{n} eventos', { n: detail.count })}</span>
           </div>
         </div>
-        <button className="icon-button" onClick={onClose} aria-label={t('Cerrar detalle IP')}>
-          <Icon name="close" />
-        </button>
+        <PopupCloseButton onClick={onClose} label={t('Cerrar detalle IP')} />
       </div>
       <div className="inspector-body">
         <div className="stat-grid">

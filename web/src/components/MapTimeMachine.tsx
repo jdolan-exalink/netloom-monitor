@@ -3,7 +3,7 @@ import { api } from '../api/client'
 import type { MapSnapshotResponse } from '../api/types'
 import { useT } from '../i18n'
 import { formatDateTime } from '../utils/format'
-import { Icon } from './Icons'
+import { PopupCloseButton } from './PopupCloseButton'
 
 interface Props {
   mapId: string
@@ -128,17 +128,14 @@ export function MapTimeMachine({ mapId, snapshot, onSnapshot, onClose, onFocusDe
           >
             {t('Volver a En Vivo')}
           </button>
-          <button
-            type="button"
-            className="icon-button"
+          <PopupCloseButton
+            size="sm"
             onClick={() => {
               onSnapshot(null)
               onClose()
             }}
-            aria-label={t('Cerrar Time Machine')}
-          >
-            <Icon name="close" size={14} />
-          </button>
+            label={t('Cerrar Time Machine')}
+          />
         </div>
       </div>
 

@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/monitorloom/monitorloom/internal/auth"
 )
@@ -134,11 +135,23 @@ func (a *API) dashboard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	now := time.Now()
+	a.dashCacheMu.Lock()
+	if cached, ok := a.dashCache[p.TenantID]; ok && now.Before(cached.expiresAt) {
+		a.dashCacheMu.Unlock()
+		writeJSON(w, http.StatusOK, cached.data)
+		return
+	}
+	a.dashCacheMu.Unlock()
+
 	summary, err := a.store.Dashboard(r.Context(), p.TenantID)
 	if err != nil {
 		a.handleStoreError(w, err)
 		return
 	}
+	a.dashCacheMu.Lock()
+	a.dashCache[p.TenantID] = dashCacheEntry{data: summary, expiresAt: time.Now().Add(3 * time.Second)}
+	a.dashCacheMu.Unlock()
 	writeJSON(w, http.StatusOK, summary)
 }
 

@@ -5,6 +5,7 @@ import type { MapMode } from '../flow/mapUtils'
 import { formatBps, formatDateTime, formatPercent, sourceLabel, statusLabel } from '../utils/format'
 import { useT } from '../i18n'
 import { Icon } from './Icons'
+import { PopupCloseButton } from './PopupCloseButton'
 import { SimulatedTag } from './Indicators'
 
 interface Props {
@@ -33,8 +34,9 @@ export function LinkInspector({ mapId, link, sourceElement, targetElement, mode,
   const [label, setLabel] = useState(link.label)
   const [srcIface, setSrcIface] = useState(link.source_interface_id ?? '')
   const [dstIface, setDstIface] = useState(link.target_interface_id ?? '')
-  const [srcHandle, setSrcHandle] = useState(link.source_handle || 'right')
-  const [dstHandle, setDstHandle] = useState(link.target_handle || 'left')
+  const isManualHandles = cfg.manual_handles === true
+  const [srcHandle, setSrcHandle] = useState(isManualHandles ? (link.source_handle || 'right') : 'auto')
+  const [dstHandle, setDstHandle] = useState(isManualHandles ? (link.target_handle || 'left') : 'auto')
   const [mediaType, setMediaType] = useState(typeof cfg.media_type === 'string' ? cfg.media_type : 'ethernet')
   const [lineStyle, setLineStyle] = useState(typeof cfg.line === 'string' ? cfg.line : 'solid')
   const [routing, setRouting] = useState(typeof cfg.routing === 'string' ? cfg.routing : 'straight')
@@ -42,6 +44,8 @@ export function LinkInspector({ mapId, link, sourceElement, targetElement, mode,
   const [srcInterfaces, setSrcInterfaces] = useState<NetworkInterface[]>([])
   const [dstInterfaces, setDstInterfaces] = useState<NetworkInterface[]>([])
   const [saving, setSaving] = useState(false)
+  const [discovering, setDiscovering] = useState(false)
+  const [discoverMsg, setDiscoverMsg] = useState('')
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -60,15 +64,66 @@ export function LinkInspector({ mapId, link, sourceElement, targetElement, mode,
     }
   }, [sourceElement, targetElement])
 
+  async function autoDiscoverInterfaces() {
+    setDiscovering(true)
+    setDiscoverMsg('')
+    setError('')
+    try {
+      const [suggested, freshA, freshB] = await Promise.all([
+        api.suggestMapLinks(mapId).catch(() => ({ items: [] as import('../api/types').SuggestedLink[], scanned: 0 })),
+        sourceElement?.device?.id
+          ? api.deviceRescan(sourceElement.device.id).then(() => api.interfaces(sourceElement.device!.id)).catch(() => api.interfaces(sourceElement.device!.id))
+          : Promise.resolve({ items: [] as NetworkInterface[] }),
+        targetElement?.device?.id
+          ? api.deviceRescan(targetElement.device.id).then(() => api.interfaces(targetElement.device!.id)).catch(() => api.interfaces(targetElement.device!.id))
+          : Promise.resolve({ items: [] as NetworkInterface[] }),
+      ])
+      setSrcInterfaces(freshA.items)
+      setDstInterfaces(freshB.items)
+
+      const match = suggested.items.find(
+        (s) =>
+          (s.source_element_id === link.source_element_id && s.target_element_id === link.target_element_id) ||
+          (s.source_element_id === link.target_element_id && s.target_element_id === link.source_element_id),
+      )
+      if (match && match.source_interface) {
+        const reversed = match.source_element_id === link.target_element_id
+        const findIface = (list: NetworkInterface[], port: string) => {
+          const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+          return list.find((i) => norm(i.name) === norm(port)) ?? list.find((i) => norm(i.name).includes(norm(port)))
+        }
+        const matched = findIface(reversed ? freshB.items : freshA.items, match.source_interface)
+        if (matched) {
+          if (reversed) setDstIface(matched.id)
+          else setSrcIface(matched.id)
+          setDiscoverMsg(`${t('Detectado por')} ${match.protocol.toUpperCase()}: ${matched.name}`)
+          return
+        }
+      }
+      setDiscoverMsg(
+        t('Interfaces actualizadas por SNMP ({a} / {b}). Elegí el puerto y guardá.', {
+          a: freshA.items.length,
+          b: freshB.items.length,
+        }),
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('No se pudo auto-descubrir el enlace'))
+    } finally {
+      setDiscovering(false)
+    }
+  }
+
   async function save() {
     setSaving(true)
     setError('')
     try {
+      const manualHandles = srcHandle !== 'auto' || dstHandle !== 'auto'
       const nextCfg: Record<string, unknown> = {
         ...cfg,
         media_type: mediaType,
         line: lineStyle,
         routing,
+        manual_handles: manualHandles,
       }
       if (capacityBps > 0) nextCfg.capacity_bps = capacityBps
       else delete nextCfg.capacity_bps
@@ -76,11 +131,12 @@ export function LinkInspector({ mapId, link, sourceElement, targetElement, mode,
         label: label.trim(),
         source_interface_id: srcIface,
         target_interface_id: dstIface,
-        source_handle: srcHandle,
-        target_handle: dstHandle,
+        source_handle: srcHandle === 'auto' ? (link.source_handle || 'right') : srcHandle,
+        target_handle: dstHandle === 'auto' ? (link.target_handle || 'left') : dstHandle,
         config: nextCfg,
       })
       onChanged()
+      if (mode === 'edit') onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : t('No se pudo guardar el enlace'))
     } finally {
@@ -102,8 +158,25 @@ export function LinkInspector({ mapId, link, sourceElement, targetElement, mode,
   const srcName = sourceElement?.device?.name || sourceElement?.label || t('Origen')
   const dstName = targetElement?.device?.name || targetElement?.label || t('Destino')
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
   return (
-    <aside className="inspector" aria-label={t('Inspector de enlace')}>
+    <div
+      className="inspector-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('Inspector de enlace')}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <aside className="inspector">
       <div className="inspector-head">
         <div>
           <div className="inspector-title">
@@ -115,9 +188,7 @@ export function LinkInspector({ mapId, link, sourceElement, targetElement, mode,
             <span>{srcName} ↔ {dstName}</span>
           </div>
         </div>
-        <button className="icon-button" onClick={onClose} aria-label={t('Cerrar inspector')}>
-          <Icon name="close" />
-        </button>
+        <PopupCloseButton onClick={onClose} label={t('Cerrar inspector')} />
       </div>
 
       <div className="inspector-body">
@@ -156,6 +227,21 @@ export function LinkInspector({ mapId, link, sourceElement, targetElement, mode,
             <span>{t('Etiqueta')}</span>
             <input value={label} onChange={(e) => setLabel(e.target.value)} disabled={mode !== 'edit'} maxLength={80} />
           </label>
+
+          {mode === 'edit' && (sourceElement?.device || targetElement?.device) ? (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span className="muted" style={{ fontSize: 11.5 }}>{t('Interfaces del enlace')}</span>
+              <button
+                type="button"
+                className="button ghost tiny"
+                disabled={discovering}
+                onClick={() => void autoDiscoverInterfaces()}
+              >
+                {discovering ? t('Auto-descubriendo…') : `🔍 ${t('Auto-descubrir interfaces')}`}
+              </button>
+            </div>
+          ) : null}
+          {discoverMsg ? <div className="notice">{discoverMsg}</div> : null}
 
           {sourceElement?.device ? (
             <label className="field">
@@ -225,6 +311,7 @@ export function LinkInspector({ mapId, link, sourceElement, targetElement, mode,
             <label className="field">
               <span>{t('Anclaje origen')}</span>
               <select value={srcHandle} onChange={(e) => setSrcHandle(e.target.value)} disabled={mode !== 'edit'}>
+                <option value="auto">{t('Automático')}</option>
                 <option value="top">{t('Arriba')}</option>
                 <option value="right">{t('Derecha')}</option>
                 <option value="bottom">{t('Abajo')}</option>
@@ -234,6 +321,7 @@ export function LinkInspector({ mapId, link, sourceElement, targetElement, mode,
             <label className="field">
               <span>{t('Anclaje destino')}</span>
               <select value={dstHandle} onChange={(e) => setDstHandle(e.target.value)} disabled={mode !== 'edit'}>
+                <option value="auto">{t('Automático')}</option>
                 <option value="top">{t('Arriba')}</option>
                 <option value="right">{t('Derecha')}</option>
                 <option value="bottom">{t('Abajo')}</option>
@@ -254,6 +342,7 @@ export function LinkInspector({ mapId, link, sourceElement, targetElement, mode,
           </button>
         </div>
       ) : null}
-    </aside>
+      </aside>
+    </div>
   )
 }

@@ -1,7 +1,8 @@
 import type { Edge, Node } from '@xyflow/react'
-import type { Device, LinkMetrics, MapElement, MapElementMonitors, MapHealth, MapLink, MapPreview, MapView } from '../api/types'
+import type { Device, LinkMetrics, MapElement, MapElementMonitors, MapHealth, MapLink, MapPreview, MapView, VPNService } from '../api/types'
 import type { ClusterNodeData } from './topologyEngine'
 import { tr } from '../i18n/registry'
+import type { DeviceWifiSummary } from '../components/MapWifiDrawer'
 
 export type MapMode = 'edit' | 'operation'
 export type CardDensity = 'dude' | 'compact' | 'standard' | 'detailed'
@@ -51,6 +52,16 @@ export interface DeviceNodeData extends Record<string, unknown> {
   xrayBadge?: string
   blastImpacted?: boolean
   blastOrigin?: boolean
+  /** Live VPN services hosted on (or auto-matched to) this map device. */
+  vpn?: {
+    services: VPNService[]
+    online: number
+    total: number
+    hasError: boolean
+  }
+  /** Live WiFi clients summary matched from UniFi / Omada controllers. */
+  wifi?: DeviceWifiSummary
+  onOpenWifi?: (deviceId: string) => void
 }
 
 export interface PortalNodeData extends Record<string, unknown> {
@@ -65,9 +76,49 @@ export interface NoteNodeData extends Record<string, unknown> {
   mode?: MapMode
 }
 
+export interface NetworkNodeVpnData {
+  services: VPNService[]
+  primary: VPNService
+  online: number
+  total: number
+  hasError: boolean
+  rxBytes: number
+  txBytes: number
+  hasTraffic: boolean
+  /** Live aggregate throughput in bits/sec (from VPN counters or linked gateway interfaces). */
+  rxBps: number
+  txBps: number
+  hasBandwidth: boolean
+}
+
+export interface NetworkNodeWanData {
+  provider: string
+  role: 'primary' | 'secondary' | 'backup'
+  index: number
+  status: 'up' | 'down' | 'unknown'
+  routerName: string
+  routerElementId: string
+  routerDeviceId: string
+  interfaceId: string | null
+  interfaceName: string
+  rxBps: number
+  txBps: number
+  utilization: number
+  capacityBps: number
+  recordedAt?: string
+  linkId: string
+  elementId: string
+  /** True when the router is source_element_id on the WAN link (default). */
+  routerIsSource?: boolean
+}
+
 export interface NetworkNodeData extends Record<string, unknown> {
   element: MapElement
   mode: MapMode
+  /** Live VPN service(s) auto-configured onto this VPN exit node. */
+  vpn?: NetworkNodeVpnData
+  /** Live WAN / ISP link telemetry attached to this Internet exit node. */
+  wan?: NetworkNodeWanData
 }
 
 export interface DecorNodeData extends Record<string, unknown> {
@@ -96,6 +147,7 @@ export interface LinkEdgeData extends Record<string, unknown> {
   sourceName?: string
   targetName?: string
   onLabelHover?: (edgeId: string | null, coords?: { x: number; y: number }) => void
+  onLabelClick?: (edgeId: string) => void
 }
 
 export type MapNode = Node<
@@ -181,11 +233,12 @@ export function toFlowNodes(view: MapView, mode: MapMode, density: CardDensity =
         position: { x: element.x, y: element.y },
         data,
         style: { width: Math.max(176, element.width), height: Math.max(114, element.height) },
+        zIndex: 10,
       }
     }
     if (element.kind === 'network') {
       const data: NetworkNodeData = { element, mode }
-      return { id: element.id, type: 'network', position: { x: element.x, y: element.y }, data, style }
+      return { id: element.id, type: 'network', position: { x: element.x, y: element.y }, data, style, zIndex: 10 }
     }
     if (isDecorKind(element.kind)) {
       const data: DecorNodeData = {
@@ -200,12 +253,12 @@ export function toFlowNodes(view: MapView, mode: MapMode, density: CardDensity =
         data,
         style,
       }
-      // Groups sit behind every other element so devices stay readable.
-      if (element.kind === 'group') node.zIndex = -1
+      // Groups, background shapes and background images always stay behind devices & links.
+      if (element.kind === 'group' || element.kind === 'shape' || element.kind === 'image') node.zIndex = -1
       return node
     }
     const data: NoteNodeData = { element, mode }
-    return { id: element.id, type: 'note', position: { x: element.x, y: element.y }, data, style }
+    return { id: element.id, type: 'note', position: { x: element.x, y: element.y }, data, style, zIndex: 10 }
   })
 }
 
@@ -266,8 +319,8 @@ export function normalizeLineAngle(deg: number): number {
   if (a > 90) a -= 180
   else if (a <= -90) a += 180
   // Snap nearly horizontal/vertical segments cleanly for crisp typography.
-  if (Math.abs(a) < 3) return 0
-  if (Math.abs(Math.abs(a) - 90) < 3) return a < 0 ? -90 : 90
+  if (Math.abs(a) < 6) return 0
+  if (Math.abs(Math.abs(a) - 90) < 6) return a < 0 ? -90 : 90
   return Math.round(a * 10) / 10
 }
 
@@ -365,53 +418,102 @@ export function sampleSvgPathAtT(d: string, t: number): PathSample | null {
     return { x: pts[0].x, y: pts[0].y, angle: 0, length: 0 }
   }
 
-  const targetDist = Math.min(Math.max(t, 0.15), 0.85) * total
-  let acc = 0
-  for (let k = 0; k < segLens.length; k++) {
-    const segLen = segLens[k]
-    if (acc + segLen >= targetDist || k === segLens.length - 1) {
-      const local = segLen > 1e-3 ? (targetDist - acc) / segLen : 0
-      const a = pts[k]
-      const b = pts[k + 1]
-      const x = a.x + (b.x - a.x) * local
-      const y = a.y + (b.y - a.y) * local
-      const angle = normalizeLineAngle((Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI)
-      return { x, y, angle, length: total }
+  const pointAtDist = (dist: number): { x: number; y: number } => {
+    const clamped = Math.min(Math.max(dist, 0), total)
+    let walked = 0
+    for (let k = 0; k < segLens.length; k++) {
+      const segLen = segLens[k]
+      if (walked + segLen >= clamped || k === segLens.length - 1) {
+        const local = segLen > 1e-3 ? (clamped - walked) / segLen : 0
+        const a = pts[k]
+        const b = pts[k + 1]
+        return { x: a.x + (b.x - a.x) * local, y: a.y + (b.y - a.y) * local }
+      }
+      walked += segLen
     }
-    acc += segLen
+    return pts[pts.length - 1]
   }
-  return null
+
+  const targetDist = Math.min(Math.max(t, 0.15), 0.85) * total
+  const midPt = pointAtDist(targetDist)
+  // Sample a smoothed chord (±24px along the arc) instead of an instantaneous
+  // micro-segment so tiny 2-6px orthogonal step jogs on horizontal lines never
+  // rotate the traffic pill 90° vertically.
+  const halfChord = Math.min(24, total * 0.12)
+  const p1 = pointAtDist(targetDist - halfChord)
+  const p2 = pointAtDist(targetDist + halfChord)
+  const angle = normalizeLineAngle((Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180) / Math.PI)
+  return { x: midPt.x, y: midPt.y, angle, length: total }
 }
 
-const LABEL_T_CANDIDATES = [0.5, 0.37, 0.63, 0.28, 0.72, 0.43, 0.57]
+const LABEL_T_CANDIDATES = [0.5, 0.36, 0.64, 0.26, 0.74, 0.42, 0.58]
+const LABEL_T_NEAR_SOURCE = [0.22, 0.28, 0.17, 0.34, 0.44, 0.5, 0.64]
+const LABEL_T_NEAR_TARGET = [0.78, 0.72, 0.83, 0.66, 0.56, 0.5, 0.36]
 
 /**
- * Picks a per-edge anchor fraction t ∈ [0.28..0.72] so bandwidth pills on
- * star-topology hubs, crossing links, and parallel links spread apart instead
- * of stacking on top of each other.
+ * Picks a per-edge anchor fraction t ∈ [0.17..0.83] so horizontal bandwidth
+ * pills on star-topology hubs (e.g. switch → APs / printers), crossing links,
+ * and parallel links land on each link's dedicated straight stub and never
+ * overlap other pills or device cards.
  */
 export function computeEdgeLabelPositions(
   nodes: MapNode[],
   edges: Edge<LinkEdgeData>[],
 ): Record<string, number> {
-  const centers = new Map<string, { x: number; y: number }>()
+  const boxes = new Map<string, { x: number; y: number; w: number; h: number; cx: number; cy: number }>()
   for (const n of nodes) {
     const w = typeof n.style?.width === 'number' ? n.style.width : 156
     const h = typeof n.style?.height === 'number' ? n.style.height : 64
-    centers.set(n.id, { x: n.position.x + w / 2, y: n.position.y + h / 2 })
+    boxes.set(n.id, { x: n.position.x, y: n.position.y, w, h, cx: n.position.x + w / 2, cy: n.position.y + h / 2 })
+  }
+
+  // Degree count to detect switch/router fan-outs (hub degree >= 3 -> leaf degree <= 2).
+  const degree = new Map<string, number>()
+  for (const e of edges) {
+    degree.set(e.source, (degree.get(e.source) ?? 0) + 1)
+    degree.set(e.target, (degree.get(e.target) ?? 0) + 1)
   }
 
   const placed: Array<{ x: number; y: number }> = []
   const result: Record<string, number> = {}
-  const minClearance = 64
+  // Horizontal pill collision footprint (px in flow coordinates)
+  const pillHalfW = 54
+  const pillHalfH = 15
+
+  const boxClearance = (pt: { x: number; y: number }, other: { x: number; y: number }) => {
+    const overlapX = pillHalfW * 2 - Math.abs(pt.x - other.x)
+    const overlapY = pillHalfH * 2 - Math.abs(pt.y - other.y)
+    if (overlapX > 0 && overlapY > 0) {
+      return -Math.min(overlapX, overlapY) * 14 - (overlapX + overlapY) * 2 - 120
+    }
+    const gapX = Math.max(0, Math.abs(pt.x - other.x) - pillHalfW * 2)
+    const gapY = Math.max(0, Math.abs(pt.y - other.y) - pillHalfH * 2)
+    return Math.hypot(gapX, gapY)
+  }
+
+  const nodePenalty = (pt: { x: number; y: number }) => {
+    let pen = 0
+    for (const b of boxes.values()) {
+      const marginX = b.w / 2 + 18
+      const marginY = b.h / 2 + 14
+      const ox = marginX - Math.abs(pt.x - b.cx)
+      const oy = marginY - Math.abs(pt.y - b.cy)
+      if (ox > 0 && oy > 0) {
+        pen += Math.min(ox, oy) * 5 + 35
+      }
+    }
+    return pen
+  }
 
   for (const edge of edges) {
-    const s = centers.get(edge.source)
-    const d = centers.get(edge.target)
-    if (!s || !d) {
+    const sb = boxes.get(edge.source)
+    const db = boxes.get(edge.target)
+    if (!sb || !db) {
       result[edge.id] = 0.5
       continue
     }
+    const s = { x: sb.cx, y: sb.cy }
+    const d = { x: db.cx, y: db.cy }
     const pCount = edge.data?.parallelCount ?? 1
     const pIdx = edge.data?.parallelIndex ?? 0
     const dx = d.x - s.x
@@ -423,6 +525,12 @@ export function computeEdgeLabelPositions(
     const ctrlX = (s.x + d.x) / 2 + nx * curveOffset
     const ctrlY = (s.y + d.y) / 2 + ny * curveOffset
 
+    // Approximate orthogonal smoothstep path for fan-out collision accuracy
+    const routing =
+      typeof (edge.data?.link.config as Record<string, unknown> | undefined)?.routing === 'string'
+        ? String((edge.data?.link.config as Record<string, unknown>).routing)
+        : (edge.data?.defaultRouting ?? 'smoothstep')
+
     const evalPoint = (t: number) => {
       if (pCount > 1) {
         const inv = 1 - t
@@ -431,32 +539,67 @@ export function computeEdgeLabelPositions(
           y: inv * inv * s.y + 2 * inv * t * ctrlY + t * t * d.y,
         }
       }
+      if (routing === 'smoothstep') {
+        // 3-segment orthogonal approximation matching React Flow smoothstep exit stubs
+        const horizontalDominant = Math.abs(dx) >= Math.abs(dy)
+        const midX = (s.x + d.x) / 2
+        const midY = (s.y + d.y) / 2
+        const pts = horizontalDominant
+          ? [s, { x: midX, y: s.y }, { x: midX, y: d.y }, d]
+          : [s, { x: s.x, y: midY }, { x: d.x, y: midY }, d]
+        const segs = [
+          Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+          Math.hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y),
+          Math.hypot(pts[3].x - pts[2].x, pts[3].y - pts[2].y),
+        ]
+        const tot = segs[0] + segs[1] + segs[2] || 1
+        let target = t * tot
+        for (let i = 0; i < 3; i++) {
+          if (target <= segs[i] || i === 2) {
+            const local = segs[i] > 1e-3 ? target / segs[i] : 0
+            return {
+              x: pts[i].x + (pts[i + 1].x - pts[i].x) * local,
+              y: pts[i].y + (pts[i + 1].y - pts[i].y) * local,
+            }
+          }
+          target -= segs[i]
+        }
+      }
       return { x: s.x + dx * t, y: s.y + dy * t }
     }
 
-    let bestT = 0.5
-    let bestScore = -Infinity
-    let bestPt = evalPoint(0.5)
+    const sDeg = degree.get(edge.source) ?? 1
+    const dDeg = degree.get(edge.target) ?? 1
+    let candidates = LABEL_T_CANDIDATES
+    let preferredT = 0.5
+    if (sDeg <= 2 && dDeg >= 3) {
+      candidates = LABEL_T_NEAR_SOURCE
+      preferredT = 0.22
+    } else if (dDeg <= 2 && sDeg >= 3) {
+      candidates = LABEL_T_NEAR_TARGET
+      preferredT = 0.78
+    }
 
-    for (const candT of LABEL_T_CANDIDATES) {
+    let bestT = preferredT
+    let bestScore = -Infinity
+    let bestPt = evalPoint(preferredT)
+
+    for (const candT of candidates) {
       const pt = evalPoint(candT)
-      let minDist = Infinity
+      let minClear = 80
       for (const other of placed) {
-        const dist = Math.hypot(pt.x - other.x, pt.y - other.y)
-        if (dist < minDist) minDist = dist
+        const clear = boxClearance(pt, other)
+        if (clear < minClear) minClear = clear
       }
-      // Prefer keeping a comfortable distance from endpoint nodes too.
-      const endDist = Math.min(Math.hypot(pt.x - s.x, pt.y - s.y), Math.hypot(pt.x - d.x, pt.y - d.y))
-      const endPenalty = endDist < 54 ? (54 - endDist) * 1.4 : 0
-      // Mild preference for staying closer to midpoint when already clear.
-      const centerBonus = minDist >= minClearance ? 40 - Math.abs(candT - 0.5) * 30 : 0
-      const score = Math.min(minDist, minClearance * 1.5) - endPenalty + centerBonus
+      const nPen = nodePenalty(pt)
+      const prefBonus = minClear > 8 && nPen === 0 ? 45 - Math.abs(candT - preferredT) * 40 : 0
+      const score = Math.min(minClear, 60) - nPen + prefBonus
       if (score > bestScore) {
         bestScore = score
         bestT = candT
         bestPt = pt
       }
-      if (minDist >= minClearance && endDist >= 54 && candT === 0.5) {
+      if (minClear >= 14 && nPen === 0 && candT === preferredT) {
         break
       }
     }
@@ -950,4 +1093,45 @@ export function defaultElementRequest(kind: AddableElementKind, at: { x: number;
         config: {},
       }
   }
+}
+
+export type HandleSide = 'top' | 'right' | 'bottom' | 'left'
+
+/**
+ * Picks the facing source/target connector pair (top/right/bottom/left) based
+ * on the relative center positions and card aspect ratios of two nodes.
+ * Normalizing dx/dy by the average half-extents ensures wide device cards in
+ * hierarchical rows cleanly use bottom→top while side-by-side devices use
+ * right→left / left→right without looping cables across node bodies.
+ */
+export function computeOptimalHandles(
+  source: Pick<MapNode, 'position' | 'style' | 'measured'>,
+  target: Pick<MapNode, 'position' | 'style' | 'measured'>,
+): { sourceHandle: HandleSide; targetHandle: HandleSide } {
+  const sw = Number(source.measured?.width ?? source.style?.width ?? 132)
+  const sh = Number(source.measured?.height ?? source.style?.height ?? 64)
+  const tw = Number(target.measured?.width ?? target.style?.width ?? 132)
+  const th = Number(target.measured?.height ?? target.style?.height ?? 64)
+
+  const sx = source.position.x + sw / 2
+  const sy = source.position.y + sh / 2
+  const tx = target.position.x + tw / 2
+  const ty = target.position.y + th / 2
+
+  const dx = tx - sx
+  const dy = ty - sy
+
+  const halfW = Math.max(40, (sw + tw) / 2)
+  const halfH = Math.max(30, (sh + th) / 2)
+  const normX = Math.abs(dx) / halfW
+  const normY = Math.abs(dy) / halfH
+
+  if (normX > normY) {
+    return dx >= 0
+      ? { sourceHandle: 'right', targetHandle: 'left' }
+      : { sourceHandle: 'left', targetHandle: 'right' }
+  }
+  return dy >= 0
+    ? { sourceHandle: 'bottom', targetHandle: 'top' }
+    : { sourceHandle: 'top', targetHandle: 'bottom' }
 }

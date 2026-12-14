@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { Handle, Position, useStore, type Node, type NodeProps } from '@xyflow/react'
 import { HardwareSvg } from '../components/HardwareSvg'
+import { Icon } from '../components/Icons'
 import type { Device } from '../api/types'
 import type { DeviceNodeData } from './mapUtils'
 import { useT } from '../i18n'
@@ -14,6 +15,7 @@ export type DeviceIconName =
   | 'devSwitch'
   | 'devFirewall'
   | 'devVpnNetbird'
+  | 'devVpnNetloom'
   | 'devVpnWireguard'
   | 'devAp'
   | 'devProxmox'
@@ -47,6 +49,7 @@ export const DEVICE_ICON_CATALOG: ReadonlyArray<DeviceIconOption> = [
   { id: 'devSwitch', label: 'Switch', category: 'Red' },
   { id: 'devFirewall', label: 'Firewall', category: 'Seguridad' },
   { id: 'devVpnNetbird', label: 'VPN NetBird (Salida)', category: 'VPN' },
+  { id: 'devVpnNetloom', label: 'VPN NetLoom 2.0 (Salida)', category: 'VPN' },
   { id: 'devVpnWireguard', label: 'VPN WireGuard (Salida)', category: 'VPN' },
   { id: 'devAp', label: 'Access Point', category: 'Inalámbrico' },
   { id: 'devAntenna', label: 'Radio / Enlace', category: 'Inalámbrico' },
@@ -72,6 +75,7 @@ const VALID_ICON_SET = new Set<string>(DEVICE_ICON_CATALOG.map((item) => item.id
 
 const DEVICE_ICON_RULES: ReadonlyArray<readonly [DeviceIconName, RegExp]> = [
   ['devVpnNetbird', /\b(netbird)\b/],
+  ['devVpnNetloom', /\b(netloom)\b/],
   ['devVpnWireguard', /\b(wireguard|wg-?vpn|wg\d+)\b/],
   ['devFirewall', /\b(opnsense|pfsense|fortigate|fortinet|firewall|sonicwall|watchguard|checkpoint)\b/],
   ['devMikrotik', /\b(mikrotik|routeros|rb\d{3,4}|ccr\d+|crs\d+|hex|hap|cap|wap|mk\s*router)\b/i],
@@ -153,6 +157,9 @@ export const DeviceNode = memo(function DeviceNode({
     xrayBadge,
     blastImpacted = false,
     blastOrigin = false,
+    vpn,
+    wifi,
+    onOpenWifi,
   } = data
 
   const status = device.status
@@ -184,6 +191,7 @@ export const DeviceNode = memo(function DeviceNode({
     dimmed ? 'is-dimmed' : '',
     highlighted ? 'is-highlighted' : '',
     monDown > 0 ? 'has-srv-down' : '',
+    vpn ? 'has-vpn' : '',
     blastImpacted ? 'is-blast-impacted' : '',
     blastOrigin ? 'is-blast-origin' : '',
     zoomMacro ? 'lod-macro' : '',
@@ -203,6 +211,37 @@ export const DeviceNode = memo(function DeviceNode({
       <Handle id="top" type="source" position={Position.Top} className="node-handle" />
       <Handle id="bottom" type="source" position={Position.Bottom} className="node-handle" />
 
+      {/* Live WiFi connected-clients badge on UniFi / Omada Access Points */}
+      {wifi ? (
+        <button
+          type="button"
+          className={`device-wifi-pill nodrag mono${!wifi.online ? ' is-error' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            onOpenWifi?.(device.id)
+          }}
+          title={`${wifi.apName} (${wifi.controllerKind === 'unifi' ? 'UniFi' : 'Omada'}) — ${wifi.clientsCount} ${t('clientes WiFi conectados')} · ${t('Clic para ver listado y tráfico')}`}
+        >
+          <span className="device-wifi-icon" aria-hidden="true">
+            <Icon name="wifi" size={12} />
+          </span>
+          <strong>{wifi.clientsCount}</strong>
+        </button>
+      ) : null}
+
+      {/* Live VPN online-users pill floating cleanly at the top-left of the card */}
+      {vpn ? (
+        <span
+          className={`device-vpn-pill mono${vpn.hasError ? ' is-error' : ''}`}
+          title={vpn.services
+            .map((s) => `${s.name}: ${s.peers_online}/${s.peers_total} en línea`)
+            .join('\n')}
+        >
+          <i className="dot status-vpn" aria-hidden="true" />
+          VPN {vpn.online}/{vpn.total}
+        </span>
+      ) : null}
+
       {/* Alert badge sits outside the clipped card surface so the number is never cut off. */}
       {showServices && alertCount > 0 ? (
         <span className={`device-alert-pill ${status === 'down' || monDown > 0 ? 'is-danger' : 'is-warn'}`} title={alertTitle}>
@@ -217,7 +256,7 @@ export const DeviceNode = memo(function DeviceNode({
         </span>
       ) : null}
 
-      {/* Per-device branch collapse/expand pill (Proxmox VMs/LXCs, switches, APs) */}
+      {/* Circular device compaction/expansion counter badge (switches, routers, Proxmox) */}
       {(leafCount >= 1 || clusteredCount > 0) && onToggleCluster ? (
         <button
           type="button"
@@ -231,11 +270,16 @@ export const DeviceNode = memo(function DeviceNode({
           }}
           title={
             clusteredCount > 0
-              ? t('Expandir {n} equipos compactados (o doble click en el equipo)', { n: clusteredCount })
-              : t('Compactar {n} equipos de esta rama (o doble click en el equipo)', { n: leafCount })
+              ? t('{n} equipos compactados — clic para expandir', { n: clusteredCount })
+              : t('{n} equipos conectados — clic para compactar', { n: leafCount })
+          }
+          aria-label={
+            clusteredCount > 0
+              ? t('Expandir {n} equipos compactados', { n: clusteredCount })
+              : t('Compactar {n} equipos conectados', { n: leafCount })
           }
         >
-          {clusteredCount > 0 ? `▸ +${clusteredCount}` : `▾ ${leafCount}`}
+          <span className="device-branch-num">{clusteredCount > 0 ? clusteredCount : leafCount}</span>
         </button>
       ) : null}
 

@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react'
 import { api, ApiError } from '../api/client'
-import type { MapElement, MapSummary } from '../api/types'
+import type { MapElement, MapSummary, VPNService } from '../api/types'
+import { isVpnNetworkElement } from '../flow/NetworkNode'
+import { kindLabel as vpnKindLabel } from '../pages/settings/vpnProviders'
 import type { MapMode } from '../flow/mapUtils'
 import { ELEMENT_LABELS, configText, safeImageSrc, svgDataUrl } from '../flow/mapUtils'
 import { useT } from '../i18n'
 import { tr } from '../i18n/registry'
 import { Icon } from './Icons'
+import { PopupCloseButton } from './PopupCloseButton'
 
 interface Props {
   element: MapElement
@@ -43,13 +46,23 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
   const [fontSize, setFontSize] = useState(String(element.config.fontSize ?? 16))
   const [align, setAlign] = useState(configText(element.config, 'align', 'left'))
   const [shape, setShape] = useState(configText(element.config, 'shape', 'rounded'))
-  const [fill, setFill] = useState(configText(element.config, 'fill', 'rgba(61, 214, 196, 0.10)'))
-  const [stroke, setStroke] = useState(configText(element.config, 'stroke', 'rgba(61, 214, 196, 0.55)'))
+  const [fill, setFill] = useState(configText(element.config, 'fill', 'rgba(61, 214, 196, 0.14)'))
+  const [fillOpacity, setFillOpacity] = useState(String(element.config.fillOpacity ?? 0.14))
+  const [stroke, setStroke] = useState(configText(element.config, 'stroke', 'rgba(61, 214, 196, 0.60)'))
   const [strokeWidth, setStrokeWidth] = useState(String(element.config.strokeWidth ?? 1.5))
+  const [borderStyle, setBorderStyle] = useState(configText(element.config, 'borderStyle', 'solid'))
   const [showLabel, setShowLabel] = useState(element.config.show_label !== false)
   const [src, setSrc] = useState(configText(element.config, 'src'))
   const [svg, setSvg] = useState(configText(element.config, 'svg'))
+  const [imageOpacity, setImageOpacity] = useState(String(element.config.opacity ?? 1))
   const [subnet, setSubnet] = useState(configText(element.config, 'subnet'))
+  const [ispProvider, setIspProvider] = useState(configText(element.config, 'isp_provider'))
+  const [wanRole, setWanRole] = useState(configText(element.config, 'wan_role', 'primary'))
+  const [wanCapMbps, setWanCapMbps] = useState(
+    element.config.wan_capacity_mbps ? String(element.config.wan_capacity_mbps) : '',
+  )
+  const [vpnServiceId, setVpnServiceId] = useState(configText(element.config, 'vpn_service_id'))
+  const [vpnServices, setVpnServices] = useState<VPNService[]>([])
   const [width, setWidth] = useState(String(element.width))
   const [height, setHeight] = useState(String(element.height))
   const [maps, setMaps] = useState<MapSummary[]>([])
@@ -68,13 +81,20 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
     fontSize !== String(element.config.fontSize ?? 16) ||
     align !== configText(element.config, 'align', 'left') ||
     shape !== configText(element.config, 'shape', 'rounded') ||
-    fill !== configText(element.config, 'fill', 'rgba(61, 214, 196, 0.10)') ||
-    stroke !== configText(element.config, 'stroke', 'rgba(61, 214, 196, 0.55)') ||
+    fill !== configText(element.config, 'fill', 'rgba(61, 214, 196, 0.14)') ||
+    fillOpacity !== String(element.config.fillOpacity ?? 0.14) ||
+    stroke !== configText(element.config, 'stroke', 'rgba(61, 214, 196, 0.60)') ||
     strokeWidth !== String(element.config.strokeWidth ?? 1.5) ||
+    borderStyle !== configText(element.config, 'borderStyle', 'solid') ||
     showLabel !== (element.config.show_label !== false) ||
     src !== configText(element.config, 'src') ||
     svg !== configText(element.config, 'svg') ||
+    imageOpacity !== String(element.config.opacity ?? 1) ||
     subnet !== configText(element.config, 'subnet') ||
+    ispProvider !== configText(element.config, 'isp_provider') ||
+    wanRole !== configText(element.config, 'wan_role', 'primary') ||
+    wanCapMbps !== (element.config.wan_capacity_mbps ? String(element.config.wan_capacity_mbps) : '') ||
+    vpnServiceId !== configText(element.config, 'vpn_service_id') ||
     target !== configText(element.config, 'target_map_id')
 
   useEffect(() => {
@@ -96,6 +116,19 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
       active = false
     }
   }, [element.kind])
+
+  const isVpnNetwork = isVpnNetworkElement(element)
+  useEffect(() => {
+    if (!isVpnNetwork) return
+    let active = true
+    api
+      .vpnServices()
+      .then((response) => active && setVpnServices(response.items ?? []))
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [isVpnNetwork])
 
   const srcProblem =
     element.kind === 'image' && src.trim() !== '' && safeImageSrc(src) === null
@@ -127,16 +160,29 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
     if (element.kind === 'shape') {
       config.shape = shape
       config.fill = fill
+      config.fillOpacity = Math.min(0.45, Math.max(0.04, Number(fillOpacity) || 0.14))
       config.stroke = stroke
       config.strokeWidth = Number(strokeWidth) || 1.5
+      config.borderStyle = borderStyle
       config.show_label = showLabel
     }
     if (element.kind === 'image') {
       config.src = src.trim()
       config.svg = svg.trim()
+      config.opacity = Math.min(1, Math.max(0.1, Number(imageOpacity) || 1))
     }
     if (element.kind === 'network') {
       config.subnet = subnet.trim()
+      if (vpnServiceId.trim()) config.vpn_service_id = vpnServiceId.trim()
+      else delete config.vpn_service_id
+      if (ispProvider.trim()) config.isp_provider = ispProvider.trim()
+      else delete config.isp_provider
+      if (!isVpnNetwork) {
+        config.wan_role = wanRole
+        const cap = Number(wanCapMbps)
+        if (Number.isFinite(cap) && cap > 0) config.wan_capacity_mbps = cap
+        else delete config.wan_capacity_mbps
+      }
     }
     if (element.kind === 'portal') config.target_map_id = target
 
@@ -158,6 +204,7 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
       await api.patchElement(element.map_id, element.id, body)
       setSaveState('saved')
       onChanged()
+      if (mode === 'edit') onClose()
     } catch (err) {
       setSaveState('error')
       setError(err instanceof ApiError || err instanceof Error ? err.message : t('No se pudo guardar'))
@@ -181,7 +228,13 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
     element.kind === 'image' ? safeImageSrc(src) ?? (svg.trim() ? svgDataUrl(svg) : null) : null
 
   return (
-    <aside className="inspector" role="dialog" aria-label={t('Propiedades: {kind}', { kind: kindLabel })}>
+    <div
+      className="inspector-modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <aside className="inspector" role="dialog" aria-modal="true" aria-label={t('Propiedades: {kind}', { kind: kindLabel })}>
       <div className="inspector-head">
         <div>
           <div className="inspector-title">
@@ -193,9 +246,7 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
             <span>{mode === 'edit' ? t('Modo edición') : t('Solo lectura')}</span>
           </div>
         </div>
-        <button className="icon-button" onClick={onClose} aria-label={t('Cerrar inspector')}>
-          <Icon name="close" />
-        </button>
+        <PopupCloseButton onClick={onClose} label={t('Cerrar inspector')} />
       </div>
 
       <div className="inspector-body">
@@ -254,9 +305,21 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
                 <label className="field">
                   <span>{t('Forma')}</span>
                   <select value={shape} onChange={(event) => setShape(event.target.value)} disabled={mode !== 'edit'}>
-                    <option value="rounded">{t('Rectángulo')}</option>
-                    <option value="rect">{t('Rectángulo recto')}</option>
-                    <option value="ellipse">{t('Elipse')}</option>
+                    <option value="rounded">{t('Cuadro redondeado')}</option>
+                    <option value="rect">{t('Cuadro recto')}</option>
+                    <option value="zone">{t('Zona / Marco con título')}</option>
+                    <option value="ellipse">{t('Círculo / Óvalo')}</option>
+                    <option value="cloud">{t('Nube')}</option>
+                    <option value="star">{t('Estrella')}</option>
+                    <option value="diamond">{t('Rombo')}</option>
+                    <option value="hexagon">{t('Hexágono')}</option>
+                  </select>
+                </label>
+                <label className="field">
+                  <span>{t('Borde')}</span>
+                  <select value={borderStyle} onChange={(event) => setBorderStyle(event.target.value)} disabled={mode !== 'edit'}>
+                    <option value="solid">{t('Sólido')}</option>
+                    <option value="dashed">{t('Punteado')}</option>
                   </select>
                 </label>
                 <label className="field">
@@ -268,6 +331,18 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
                     step={0.5}
                     value={strokeWidth}
                     onChange={(event) => setStrokeWidth(event.target.value)}
+                    disabled={mode !== 'edit'}
+                  />
+                </label>
+                <label className="field">
+                  <span>{t('Opacidad relleno')} ({Math.round((Number(fillOpacity) || 0.14) * 100)}%)</span>
+                  <input
+                    type="range"
+                    min={0.04}
+                    max={0.45}
+                    step={0.02}
+                    value={fillOpacity}
+                    onChange={(event) => setFillOpacity(event.target.value)}
                     disabled={mode !== 'edit'}
                   />
                 </label>
@@ -294,9 +369,46 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
 
           {element.kind === 'image' ? (
             <>
+              {mode === 'edit' ? (
+                <label className="field">
+                  <span>{t('Subir imagen / mapa desde tu PC (PNG, JPG, WEBP, SVG)')}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      if (!file) return
+                      if (file.size > 3 * 1024 * 1024) {
+                        setError(t('La imagen supera 3 MB; comprimila antes de subirla.'))
+                        return
+                      }
+                      const reader = new FileReader()
+                      reader.onload = () => {
+                        if (typeof reader.result === 'string') {
+                          setSrc(reader.result)
+                          setError('')
+                        }
+                      }
+                      reader.readAsDataURL(file)
+                    }}
+                  />
+                </label>
+              ) : null}
               <label className="field">
-                <span>{t('Imagen (URL http/https)')}</span>
+                <span>{t('O pegar URL de imagen (http/https)')}</span>
                 <input value={src} placeholder="https://…" onChange={(event) => setSrc(event.target.value)} disabled={mode !== 'edit'} />
+              </label>
+              <label className="field">
+                <span>{t('Opacidad de imagen')} ({Math.round((Number(imageOpacity) || 1) * 100)}%)</span>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  value={imageOpacity}
+                  onChange={(event) => setImageOpacity(event.target.value)}
+                  disabled={mode !== 'edit'}
+                />
               </label>
               {srcProblem ? <div className="hint">{srcProblem}</div> : null}
               {imagePreview && !srcProblem ? (
@@ -321,15 +433,77 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
           ) : null}
 
           {element.kind === 'network' ? (
-            <label className="field">
-              <span>{t('Subred / CIDR (opcional)')}</span>
-              <input
-                value={subnet}
-                placeholder="0.0.0.0/0"
-                onChange={(event) => setSubnet(event.target.value)}
-                disabled={mode !== 'edit'}
-              />
-            </label>
+            <>
+              <label className="field">
+                <span>{t('Subred / CIDR (opcional)')}</span>
+                <input
+                  value={subnet}
+                  placeholder="0.0.0.0/0"
+                  onChange={(event) => setSubnet(event.target.value)}
+                  disabled={mode !== 'edit'}
+                />
+              </label>
+              {isVpnNetwork ? (
+                <label className="field">
+                  <span>{t('Servicio VPN de esta salida')}</span>
+                  <select
+                    value={vpnServiceId}
+                    onChange={(event) => setVpnServiceId(event.target.value)}
+                    disabled={mode !== 'edit'}
+                  >
+                    <option value="">{t('Automático (todos los servicios VPN activos)')}</option>
+                    {vpnServices.map((svc) => (
+                      <option key={svc.id} value={svc.id}>
+                        {svc.name} · {vpnKindLabel(svc.kind)} ({svc.peers_online}/{svc.peers_total})
+                      </option>
+                    ))}
+                  </select>
+                  <small className="hint">
+                    {t(
+                      'El ícono (NetBird, NetLoom o WireGuard) y los usuarios en línea se actualizan solos.',
+                    )}
+                  </small>
+                </label>
+              ) : (
+                <>
+                  <label className="field">
+                    <span>{t('Proveedor ISP (ej. Telecom, Fibertel, Starlink)')}</span>
+                    <input
+                      value={ispProvider}
+                      placeholder={t('Nombre del proveedor')}
+                      onChange={(event) => setIspProvider(event.target.value)}
+                      disabled={mode !== 'edit'}
+                    />
+                  </label>
+                  <div className="form-grid">
+                    <label className="field">
+                      <span>{t('Rol WAN')}</span>
+                      <select
+                        value={wanRole}
+                        onChange={(event) => setWanRole(event.target.value)}
+                        disabled={mode !== 'edit'}
+                      >
+                        <option value="primary">{t('Principal')}</option>
+                        <option value="secondary">{t('Secundaria')}</option>
+                        <option value="backup">{t('Backup')}</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>{t('Plan contratado (Mbps)')}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100000}
+                        placeholder="1000"
+                        value={wanCapMbps}
+                        onChange={(event) => setWanCapMbps(event.target.value)}
+                        disabled={mode !== 'edit'}
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
+            </>
           ) : null}
 
           {element.kind === 'portal' ? (
@@ -391,7 +565,8 @@ export function ElementInspector({ element, mode, onClose, onDeleted, onChanged 
           </button>
         </div>
       ) : null}
-    </aside>
+      </aside>
+    </div>
   )
 }
 

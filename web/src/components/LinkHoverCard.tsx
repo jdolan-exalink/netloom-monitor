@@ -1,3 +1,5 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { MetricPoint } from '../api/types'
 import type { LinkEdgeData } from '../flow/mapUtils'
 import { useT } from '../i18n'
 import {
@@ -10,11 +12,17 @@ import {
   statusLabel,
   utilizationColor,
 } from '../utils/format'
+import { MiniHistoryChart, sumMetricSeries, useMetricsHistory3m } from './MiniHistoryChart'
+import { PopupCloseButton } from './PopupCloseButton'
 
 interface LinkHoverCardProps {
   data: LinkEdgeData
+  sourceDeviceId?: string
+  targetDeviceId?: string
+  vpnGatewayDeviceIds?: string[]
   x: number
   y: number
+  onClose?: () => void
 }
 
 /**
@@ -22,7 +30,15 @@ interface LinkHoverCardProps {
  * compact bandwidth gauge or SVG line. Never clipped by canvas transforms or
  * obscured by neighboring nodes.
  */
-export function LinkHoverCard({ data, x, y }: LinkHoverCardProps) {
+export function LinkHoverCard({
+  data,
+  sourceDeviceId,
+  targetDeviceId,
+  vpnGatewayDeviceIds,
+  x,
+  y,
+  onClose,
+}: LinkHoverCardProps) {
   const t = useT()
   const { link, metrics, sourceName, targetName } = data
   const cfg = (link.config ?? {}) as Record<string, unknown>
@@ -35,8 +51,69 @@ export function LinkHoverCard({ data, x, y }: LinkHoverCardProps) {
   const noData = status === 'unknown' && rx === 0 && tx === 0 && !metrics?.recorded_at
   const color = status === 'down' ? 'var(--danger)' : noData ? 'var(--text-faint)' : utilizationColor(utilization)
 
-  const cardWidth = 286
-  const estHeight = 235
+  const historyTargets = useMemo(() => {
+    if (metrics?.source === 'vpn' && vpnGatewayDeviceIds && vpnGatewayDeviceIds.length > 0) {
+      return vpnGatewayDeviceIds.map((deviceId) => ({ deviceId }))
+    }
+    if (sourceDeviceId && link.source_interface_id) {
+      return [{ deviceId: sourceDeviceId, interfaceId: link.source_interface_id }]
+    }
+    if (targetDeviceId && link.target_interface_id) {
+      return [{ deviceId: targetDeviceId, interfaceId: link.target_interface_id }]
+    }
+    if (sourceDeviceId) return [{ deviceId: sourceDeviceId }]
+    if (targetDeviceId) return [{ deviceId: targetDeviceId }]
+    return []
+  }, [link.source_interface_id, link.target_interface_id, metrics?.source, sourceDeviceId, targetDeviceId, vpnGatewayDeviceIds])
+
+  const { series: historySeries, loading: historyLoading } = useMetricsHistory3m(historyTargets)
+  const [liveBuffer, setLiveBuffer] = useState<{ key: string; rx: MetricPoint[]; tx: MetricPoint[] }>({
+    key: '',
+    rx: [],
+    tx: [],
+  })
+  const lastLiveSigRef = useRef('')
+
+  // Append incoming 1-second live readings to the hovered link's 3m chart.
+  useEffect(() => {
+    if (!metrics?.recorded_at || noData) return
+    const sig = `${link.id}|${metrics.recorded_at}|${Math.round(rx)}|${Math.round(tx)}`
+    if (sig === lastLiveSigRef.current) return
+    lastLiveSigRef.current = sig
+    const nowMs = Date.parse(metrics.recorded_at) || Date.now()
+    const cutoff = nowMs - 3 * 60 * 1000
+    const iso = new Date(nowMs).toISOString()
+    setLiveBuffer((cur) => {
+      const baseRx = cur.key === link.id ? cur.rx : []
+      const baseTx = cur.key === link.id ? cur.tx : []
+      const keep = (pts: MetricPoint[], val: number) => [
+        ...pts.filter((p) => {
+          const ms = Date.parse(p.t)
+          return Number.isFinite(ms) && ms >= cutoff
+        }),
+        { t: iso, v: val },
+      ]
+      return { key: link.id, rx: keep(baseRx, rx), tx: keep(baseTx, tx) }
+    })
+  }, [link.id, metrics?.recorded_at, noData, rx, tx])
+
+  const historyLines = useMemo(() => {
+    const mergeLive = (base: MetricPoint[], live: MetricPoint[]) => {
+      if (live.length === 0) return base
+      const lastBaseMs = base.length > 0 ? Date.parse(base[base.length - 1].t) : -Infinity
+      const extra = live.filter((p) => Date.parse(p.t) > lastBaseMs)
+      return extra.length > 0 ? [...base, ...extra] : base
+    }
+    const rxPts = mergeLive(sumMetricSeries(historySeries, 'rx_bps'), liveBuffer.key === link.id ? liveBuffer.rx : [])
+    const txPts = mergeLive(sumMetricSeries(historySeries, 'tx_bps'), liveBuffer.key === link.id ? liveBuffer.tx : [])
+    return [
+      ...(rxPts.length >= 2 ? [{ label: '↓ RX', color: '#46cfa4', points: rxPts }] : []),
+      ...(txPts.length >= 2 ? [{ label: '↑ TX', color: '#63aff7', points: txPts }] : []),
+    ]
+  }, [historySeries, link.id, liveBuffer])
+
+  const cardWidth = 304
+  const estHeight = 325
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800
 
@@ -71,6 +148,7 @@ export function LinkHoverCard({ data, x, y }: LinkHoverCardProps) {
           <span className={`dot status-${status === 'up' ? 'up' : status === 'down' ? 'down' : 'unknown'}`} />
           {noData ? t('Sin datos') : statusLabel(status)}
         </span>
+        {onClose ? <PopupCloseButton size="sm" onClick={onClose} /> : null}
       </div>
 
       <div className="lhc-rates">
@@ -102,6 +180,15 @@ export function LinkHoverCard({ data, x, y }: LinkHoverCardProps) {
         </div>
       </div>
 
+      <div className="dhc-section">
+        <MiniHistoryChart
+          title={t('Ancho de banda · 3m')}
+          lines={historyLines}
+          formatValue={formatBps}
+          loading={historyLoading}
+        />
+      </div>
+
       <div className="lhc-meta">
         <div>
           <span>{t('Capacidad')}</span>
@@ -117,8 +204,17 @@ export function LinkHoverCard({ data, x, y }: LinkHoverCardProps) {
         </div>
         <div>
           <span>{t('Actualizado')}</span>
-          <b title={metrics?.recorded_at ? formatDateTime(metrics.recorded_at) : ''}>
-            {metrics?.recorded_at ? relativeTime(metrics.recorded_at) : '—'}
+          <b className="mono" title={metrics?.recorded_at ? formatDateTime(metrics.recorded_at) : ''}>
+            {metrics?.recorded_at
+              ? metrics.source === 'snmp_live'
+                ? new Date(metrics.recorded_at).toLocaleTimeString('es-AR', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: false,
+                  })
+                : relativeTime(metrics.recorded_at)
+              : '—'}
           </b>
         </div>
       </div>

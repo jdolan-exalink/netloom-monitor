@@ -383,6 +383,131 @@ func (c *Client) PollInterfaces(ctx context.Context) ([]InterfaceInfo, error) {
 	return out, nil
 }
 
+// InterfaceCounter holds the lightweight single-interface telemetry read by
+// PollInterfaceCounter (one UDP SNMP GET PDU instead of walking ifTable).
+type InterfaceCounter struct {
+	IfIndex   int
+	Status    string // up | down | unknown
+	InOctets  uint64
+	OutOctets uint64
+	Counter64 bool
+}
+
+// PollInterfaceCounter reads live octet counters and operStatus for a single
+// interface index in a single SNMP GET request (64-bit ifXTable counters with
+// automatic 32-bit ifTable fallback). Designed for 1-second real-time WAN polling.
+func (c *Client) PollInterfaceCounter(ctx context.Context, ifIndex int) (InterfaceCounter, error) {
+	if ifIndex <= 0 {
+		return InterfaceCounter{}, errors.New("snmp: invalid ifIndex")
+	}
+	idx := strconv.Itoa(ifIndex)
+	oidHCIn := "1.3.6.1.2.1.31.1.1.1.6." + idx
+	oidHCOut := "1.3.6.1.2.1.31.1.1.1.10." + idx
+	oidStatus := "1.3.6.1.2.1.2.2.1.8." + idx
+
+	vbs, err := c.Get(ctx, oidHCIn, oidHCOut, oidStatus)
+	if err != nil {
+		return InterfaceCounter{}, err
+	}
+
+	res := InterfaceCounter{IfIndex: ifIndex, Status: "unknown"}
+	var haveHCIn, haveHCOut bool
+	for _, vb := range vbs {
+		valid := vb.Tag != tagNoSuchObj && vb.Tag != tagNoSuchInst && vb.Tag != tagEndOfMib && vb.Tag != tagNull
+		if !valid {
+			continue
+		}
+		switch vb.OID {
+		case oidHCIn:
+			res.InOctets = vb.Uint
+			haveHCIn = true
+		case oidHCOut:
+			res.OutOctets = vb.Uint
+			haveHCOut = true
+		case oidStatus:
+			if vb.Int == 1 {
+				res.Status = "up"
+			} else if vb.Int == 2 {
+				res.Status = "down"
+			}
+		}
+	}
+	if haveHCIn && haveHCOut {
+		res.Counter64 = true
+		return res, nil
+	}
+
+	// Fallback to 32-bit counters for legacy devices without ifXTable.
+	oidIn32 := "1.3.6.1.2.1.2.2.1.10." + idx
+	oidOut32 := "1.3.6.1.2.1.2.2.1.16." + idx
+	vbs32, err := c.Get(ctx, oidIn32, oidOut32)
+	if err != nil {
+		if haveHCIn || haveHCOut {
+			res.Counter64 = true
+			return res, nil
+		}
+		return InterfaceCounter{}, err
+	}
+	var have32In, have32Out bool
+	for _, vb := range vbs32 {
+		valid := vb.Tag != tagNoSuchObj && vb.Tag != tagNoSuchInst && vb.Tag != tagEndOfMib && vb.Tag != tagNull
+		if !valid {
+			continue
+		}
+		switch vb.OID {
+		case oidIn32:
+			res.InOctets = vb.Uint
+			have32In = true
+		case oidOut32:
+			res.OutOctets = vb.Uint
+			have32Out = true
+		}
+	}
+	if !have32In && !have32Out && !haveHCIn && !haveHCOut {
+		return InterfaceCounter{}, errors.New("snmp: interface counters unavailable")
+	}
+	return res, nil
+}
+
+// ResolveInterfaceIndex walks ifName (then ifDescr) once to map an interface
+// name to its SNMP ifIndex when the inventory row does not have one cached.
+func (c *Client) ResolveInterfaceIndex(ctx context.Context, name string) (int, error) {
+	want := normalizeSNMPIfaceName(name)
+	if want == "" {
+		return 0, errors.New("snmp: empty interface name")
+	}
+	for _, root := range []string{"1.3.6.1.2.1.31.1.1.1.1", "1.3.6.1.2.1.2.2.1.2"} {
+		vbs, err := c.Walk(ctx, root, 256)
+		if err != nil {
+			continue
+		}
+		for _, vb := range vbs {
+			if normalizeSNMPIfaceName(vb.Str) != want {
+				continue
+			}
+			i := strings.LastIndexByte(vb.OID, '.')
+			if i < 0 {
+				continue
+			}
+			if idx, err := strconv.Atoi(vb.OID[i+1:]); err == nil && idx > 0 {
+				return idx, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("snmp: interface %q not found", name)
+}
+
+func normalizeSNMPIfaceName(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '_', '-', '.', '/':
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // PollNeighbors walks LLDP remote systems and ARP tables for topology hints.
 func (c *Client) PollNeighbors(ctx context.Context) []NeighborInfo {
 	out := []NeighborInfo{}

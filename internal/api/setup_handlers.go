@@ -258,10 +258,14 @@ func (a *API) mikrotikCredential(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
+	deviceID := req.DeviceID
+	if strings.TrimSpace(deviceID) == "" {
+		deviceID = a.findMikrotikDeviceID(r.Context(), p.TenantID, req.Host)
+	}
 	cred, err := a.storeMikrotikCredential(r.Context(), p.TenantID, mikrotikConfig{
 		Host: req.Host, Port: req.Port, Scheme: req.Scheme, Mode: req.Mode,
 		VerifyTLS: req.VerifyTLS, Username: req.Username, Password: req.Password,
-		DeviceID: req.DeviceID,
+		DeviceID: deviceID,
 	})
 	if err == store.ErrConflict {
 		writeError(w, http.StatusConflict, "conflict", "a credential with that name already exists")
@@ -315,11 +319,17 @@ func (a *API) loadMikrotikConfig(ctx context.Context, tenantID string) (*mikroti
 	if err != nil {
 		return nil, err
 	}
-	var targetID string
+	var targetID, fallbackDeviceID string
 	for _, cred := range creds {
 		if cred.Kind == "mikrotik_api" {
 			targetID = cred.ID
 			break
+		}
+		if targetID == "" && cred.Kind == "mikrotik_device" {
+			targetID = cred.ID
+			if strings.HasPrefix(cred.Name, "mikrotik_device:") {
+				fallbackDeviceID = strings.TrimPrefix(cred.Name, "mikrotik_device:")
+			}
 		}
 	}
 	if targetID == "" {
@@ -337,7 +347,53 @@ func (a *API) loadMikrotikConfig(ctx context.Context, tenantID string) (*mikroti
 	if err := json.Unmarshal(plain, &cfg); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(cfg.DeviceID) == "" && fallbackDeviceID != "" {
+		cfg.DeviceID = fallbackDeviceID
+	}
+	if strings.TrimSpace(cfg.DeviceID) == "" {
+		cfg.DeviceID = a.findMikrotikDeviceID(ctx, tenantID, cfg.Host)
+	}
+	if strings.TrimSpace(cfg.Scheme) == "" {
+		cfg.Scheme = "https"
+	}
+	if cfg.Port == 0 {
+		if cfg.Scheme == "http" {
+			cfg.Port = 80
+		} else {
+			cfg.Port = 443
+		}
+	}
 	return &cfg, nil
+}
+
+// findMikrotikDeviceID auto-resolves the inventory UUID matching a MikroTik
+// host IP (or sole MikroTik router in the tenant) so workers such as attackmap
+// can immediately bind security events without manual UUID wiring.
+func (a *API) findMikrotikDeviceID(ctx context.Context, tenantID, host string) string {
+	devs, err := a.store.Devices(ctx, tenantID, store.DeviceFilter{})
+	if err != nil || len(devs) == 0 {
+		return ""
+	}
+	h := strings.TrimSpace(strings.ToLower(host))
+	if h != "" {
+		for _, d := range devs {
+			if strings.EqualFold(strings.TrimSpace(d.PrimaryIP), h) || strings.EqualFold(strings.TrimSpace(d.Hostname), h) {
+				return d.ID
+			}
+		}
+	}
+	var mkID string
+	mkCount := 0
+	for _, d := range devs {
+		if strings.Contains(strings.ToLower(d.Vendor), "mikrotik") || strings.Contains(strings.ToLower(d.OS), "routeros") {
+			mkID = d.ID
+			mkCount++
+		}
+	}
+	if mkCount == 1 {
+		return mkID
+	}
+	return ""
 }
 
 // internalMikrotikConfig discloses the sealed monitoring configuration to

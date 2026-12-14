@@ -1,0 +1,38 @@
+# Production override: exposes MonitorLoom exclusively via HTTPS (Caddy) on 80/443
+# and closes direct external access to :3000 and :8080.
+#
+# Usage:
+#   MONITORLOOM_DOMAIN=monitor.tu-dominio.com \
+#     docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# For private LAN (self-signed internal CA):
+#   MONITORLOOM_DOMAIN=https://monitor.local CADDY_TLS_DIRECTIVE="tls internal" \
+#     docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+
+services:
+  core:
+    ports: !reset []
+
+  web:
+    ports: !reset []
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      MONITORLOOM_DOMAIN: ${MONITORLOOM_DOMAIN:-:443}
+      CADDY_TLS_DIRECTIVE: ${CADDY_TLS_DIRECTIVE:-tls internal}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

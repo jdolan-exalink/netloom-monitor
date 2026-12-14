@@ -5,6 +5,9 @@ import { pickDeviceIcon } from './DeviceNode'
 export type AutoLayoutKind =
   | 'hierarchical'
   | 'hierarchical-lr'
+  | 'star'
+  | 'subnets'
+  | 'ring'
   | 'deoverlap'
   | 'radial'
   | 'force'
@@ -620,6 +623,219 @@ export function computeAutoLayout(
       })
     }
 
+    return finalizePositions(candidates, posMap, true)
+  }
+
+  if (kind === 'star') {
+    // True Star / Hub-and-Spoke layout: place the most-connected core infrastructure
+    // hub (router / switch / firewall, never a leaf cloud) dead-center and allocate
+    // proportional angular wedges to every branch so spokes never cross.
+    const hubScore = (n: MapNode) => {
+      const deg = adj.get(n.id)?.size ?? 0
+      const prio = nodeRolePriority(n)
+      // Prefer routers/firewalls/switches (prio 1..3) with highest degree over clouds (prio 0).
+      const infraBonus = prio >= 1 && prio <= 3 ? 1000 : prio === 4 ? 500 : 0
+      return infraBonus + deg * 25 - prio
+    }
+    const byId = new Map(candidates.map((n) => [n.id, n]))
+    const visited = new Set<string>()
+    const posMap = new Map<string, { x: number; y: number }>()
+    const orderedHubs = [...candidates].sort((a, b) => hubScore(b) - hubScore(a))
+
+    let offsetX = 640
+    const cy = 480
+    const isolated: MapNode[] = []
+
+    for (const start of orderedHubs) {
+      if (visited.has(start.id)) continue
+      if ((adj.get(start.id)?.size ?? 0) === 0) {
+        visited.add(start.id)
+        isolated.push(start)
+        continue
+      }
+
+      // Collect connected component and choose its true central hub.
+      const comp: MapNode[] = []
+      const q = [start.id]
+      visited.add(start.id)
+      while (q.length > 0) {
+        const cur = q.shift()!
+        const cn = byId.get(cur)
+        if (cn) comp.push(cn)
+        for (const nxt of adj.get(cur) ?? []) {
+          if (!visited.has(nxt)) {
+            visited.add(nxt)
+            q.push(nxt)
+          }
+        }
+      }
+      comp.sort((a, b) => hubScore(b) - hubScore(a))
+      const hub = comp[0]
+
+      // Build BFS tree rooted at hub.
+      const kids = new Map<string, MapNode[]>()
+      for (const n of comp) kids.set(n.id, [])
+      const seen = new Set<string>([hub.id])
+      const bfs = [hub]
+      while (bfs.length > 0) {
+        const cur = bfs.shift()!
+        const nbrs = [...(adj.get(cur.id) ?? [])]
+          .map((id) => byId.get(id)!)
+          .filter((n) => n && !seen.has(n.id))
+          .sort((a, b) => compareHierarchy(a, b, adj))
+        for (const nxt of nbrs) {
+          seen.add(nxt.id)
+          kids.get(cur.id)!.push(nxt)
+          bfs.push(nxt)
+        }
+      }
+
+      const weightMemo = new Map<string, number>()
+      const subWeight = (id: string): number => {
+        if (weightMemo.has(id)) return weightMemo.get(id)!
+        const ch = kids.get(id) ?? []
+        const w = ch.length === 0 ? 1 : ch.reduce((acc, c) => acc + subWeight(c.id), 0)
+        weightMemo.set(id, w)
+        return w
+      }
+
+      const cx = offsetX
+      posMap.set(hub.id, { x: cx, y: cy })
+      const firstRing = kids.get(hub.id) ?? []
+      const totalWeight = Math.max(1, firstRing.reduce((acc, c) => acc + subWeight(c.id), 0))
+      const baseR1 = Math.max(240, (firstRing.length * (180 + GAP_X)) / (2 * Math.PI))
+      let maxRadius = baseR1
+
+      const placeWedge = (node: MapNode, depthLvl: number, aStart: number, aEnd: number, parentR: number) => {
+        const mid = (aStart + aEnd) / 2
+        const ch = kids.get(node.id) ?? []
+        const r = depthLvl === 1 ? baseR1 : parentR + Math.max(210, (ch.length * 140) / Math.max(0.4, aEnd - aStart))
+        maxRadius = Math.max(maxRadius, r)
+        posMap.set(node.id, {
+          x: cx + r * Math.cos(mid),
+          y: cy + r * Math.sin(mid),
+        })
+        if (ch.length === 0) return
+        const chTotal = Math.max(1, ch.reduce((acc, c) => acc + subWeight(c.id), 0))
+        let cursor = aStart
+        for (const c of ch) {
+          const span = ((aEnd - aStart) * subWeight(c.id)) / chTotal
+          placeWedge(c, depthLvl + 1, cursor, cursor + span, r)
+          cursor += span
+        }
+      }
+
+      let cursor = -Math.PI / 2
+      for (const spoke of firstRing) {
+        const span = (2 * Math.PI * subWeight(spoke.id)) / totalWeight
+        placeWedge(spoke, 1, cursor, cursor + span, 0)
+        cursor += span
+      }
+
+      offsetX += maxRadius * 2 + 280
+    }
+
+    if (isolated.length > 0) {
+      isolated.sort((a, b) => compareHierarchy(a, b, adj))
+      const cols = Math.min(6, Math.max(2, Math.ceil(Math.sqrt(isolated.length))))
+      isolated.forEach((n, idx) => {
+        posMap.set(n.id, {
+          x: offsetX + (idx % cols) * (180 + GAP_X),
+          y: cy - 160 + Math.floor(idx / cols) * (110 + GAP_Y * 0.7),
+        })
+      })
+    }
+
+    return finalizePositions(candidates, posMap, true)
+  }
+
+  if (kind === 'subnets') {
+    // Group nodes into clean visual blocks by /24 IP subnet (with WAN/clouds in their own top group).
+    const groups = new Map<string, MapNode[]>()
+    for (const n of candidates) {
+      let bucket = 'Sin subred'
+      if (n.type === 'network' || n.type === 'portal') {
+        bucket = '00-Redes y Salidas'
+      } else if (n.type === 'device') {
+        const ip = (n.data as DeviceNodeData).device.primary_ip?.split('/')[0]?.trim() || ''
+        const parts = ip.split('.')
+        if (parts.length === 4 && parts.every((p) => /^\d+$/.test(p))) {
+          bucket = `${parts[0]}.${parts[1]}.${parts[2]}.0/24`
+        }
+      }
+      const list = groups.get(bucket) ?? []
+      list.push(n)
+      groups.set(bucket, list)
+    }
+
+    const sortedBuckets = [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+    const posMap = new Map<string, { x: number; y: number }>()
+    const cellW = 180 + GAP_X
+    const cellH = 110 + GAP_Y * 0.75
+    let curX = 80
+    let curY = 80
+    let rowMaxH = 0
+    const maxRowW = 1500
+
+    for (const [, members] of sortedBuckets) {
+      members.sort((a, b) => compareHierarchy(a, b, adj))
+      const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(members.length))))
+      const rows = Math.ceil(members.length / cols)
+      const blockW = cols * cellW
+      const blockH = rows * cellH
+
+      if (curX > 80 && curX + blockW > maxRowW) {
+        curX = 80
+        curY += rowMaxH + GAP_Y * 1.4
+        rowMaxH = 0
+      }
+
+      members.forEach((n, idx) => {
+        posMap.set(n.id, {
+          x: curX + (idx % cols) * cellW,
+          y: curY + Math.floor(idx / cols) * cellH,
+        })
+      })
+
+      curX += blockW + GAP_X * 1.8
+      rowMaxH = Math.max(rowMaxH, blockH)
+    }
+
+    return finalizePositions(candidates, posMap, true)
+  }
+
+  if (kind === 'ring') {
+    // Perimeter Ring layout: order nodes via DFS traversal so connected neighbors
+    // sit adjacent around a clean circle/ellipse, minimizing crossing links.
+    const byId = new Map(candidates.map((n) => [n.id, n]))
+    const visited = new Set<string>()
+    const ringOrder: MapNode[] = []
+    const seeds = [...candidates].sort((a, b) => compareHierarchy(a, b, adj))
+    const visit = (n: MapNode) => {
+      if (visited.has(n.id)) return
+      visited.add(n.id)
+      ringOrder.push(n)
+      const nbrs = [...(adj.get(n.id) ?? [])]
+        .map((id) => byId.get(id)!)
+        .filter((x) => x && !visited.has(x.id))
+        .sort((a, b) => compareHierarchy(a, b, adj))
+      for (const nxt of nbrs) visit(nxt)
+    }
+    for (const s of seeds) visit(s)
+
+    const count = ringOrder.length
+    const rx = Math.max(260, (count * (190 + GAP_X * 0.7)) / (2 * Math.PI))
+    const ry = Math.max(200, rx * 0.76)
+    const cx = 80 + rx
+    const cy = 80 + ry
+    const posMap = new Map<string, { x: number; y: number }>()
+    ringOrder.forEach((n, i) => {
+      const angle = (2 * Math.PI * i) / Math.max(1, count) - Math.PI / 2
+      posMap.set(n.id, {
+        x: cx + rx * Math.cos(angle),
+        y: cy + ry * Math.sin(angle),
+      })
+    })
     return finalizePositions(candidates, posMap, true)
   }
 

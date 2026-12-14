@@ -76,3 +76,59 @@ func TestSNMPGetAgainstMockUDPResponder(t *testing.T) {
 		t.Errorf("vendor = %q, want MikroTik", v)
 	}
 }
+
+func TestPollInterfaceCounter64Bit(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+
+	go func() {
+		buf := make([]byte, 2048)
+		n, addr, err := pc.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+		_, msg, _, _ := readTLV(buf[:n], 0)
+		_, _, pos, _ := readTLV(msg, 0)
+		_, _, pos, _ = readTLV(msg, pos)
+		_, pdu, _, _ := readTLV(msg, pos)
+		_, reqB, _, _ := readTLV(pdu, 0)
+		reqID := decodeInt(reqB)
+
+		oidIn, _ := encodeOID("1.3.6.1.2.1.31.1.1.1.6.6")
+		oidOut, _ := encodeOID("1.3.6.1.2.1.31.1.1.1.10.6")
+		oidStat, _ := encodeOID("1.3.6.1.2.1.2.2.1.8.6")
+
+		vb1 := encodeTLV(tagSequence, append(oidIn, encodeTLV(tagCounter64, []byte{0x01, 0x00, 0x00, 0x00})...))
+		vb2 := encodeTLV(tagSequence, append(oidOut, encodeTLV(tagCounter64, []byte{0x00, 0x80, 0x00, 0x00})...))
+		vb3 := encodeTLV(tagSequence, append(oidStat, encodeInt(1)...))
+
+		var vbs []byte
+		vbs = append(vbs, vb1...)
+		vbs = append(vbs, vb2...)
+		vbs = append(vbs, vb3...)
+
+		var pduPay []byte
+		pduPay = append(pduPay, encodeInt(reqID)...)
+		pduPay = append(pduPay, encodeInt(0)...)
+		pduPay = append(pduPay, encodeInt(0)...)
+		pduPay = append(pduPay, encodeTLV(tagSequence, vbs)...)
+		var out []byte
+		out = append(out, encodeInt(Version2c)...)
+		out = append(out, encodeTLV(tagOctetString, []byte("public"))...)
+		out = append(out, encodeTLV(pduGetResponse, pduPay)...)
+		_, _ = pc.WriteTo(encodeTLV(tagSequence, out), addr)
+	}()
+
+	udpAddr := pc.LocalAddr().(*net.UDPAddr)
+	c := &Client{Target: "127.0.0.1", Port: udpAddr.Port, Community: "public", Version: Version2c, Timeout: time.Second}
+	ctr, err := c.PollInterfaceCounter(context.Background(), 6)
+	if err != nil {
+		t.Fatalf("PollInterfaceCounter: %v", err)
+	}
+	if !ctr.Counter64 || ctr.Status != "up" || ctr.InOctets != 0x01000000 || ctr.OutOctets != 0x00800000 {
+		t.Fatalf("unexpected counter: %+v", ctr)
+	}
+}

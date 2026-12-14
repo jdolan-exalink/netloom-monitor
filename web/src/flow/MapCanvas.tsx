@@ -5,6 +5,7 @@ import {
   ConnectionMode,
   MiniMap,
   ReactFlow,
+  SelectionMode,
   type Connection,
   type Edge,
   type Node,
@@ -41,6 +42,8 @@ interface MapCanvasProps {
   nodes: MapNode[]
   edges: Edge<LinkEdgeData>[]
   mode: MapMode
+  /** Edit-mode canvas interaction tool: 'select' (box multi-select) or 'pan' (hand pan). */
+  interactionTool?: 'select' | 'pan'
   background: string
   /** Grid overlay visibility, independent of the magnetic snap (PRD §4.1). */
   showGrid?: boolean
@@ -50,7 +53,7 @@ interface MapCanvasProps {
   onInit: (instance: ReactFlowInstance<MapNode, Edge<LinkEdgeData>>) => void
   onNodesChange: OnNodesChange<MapNode>
   onEdgesChange: OnEdgesChange<Edge<LinkEdgeData>>
-  onNodeDragStop: (node: Node) => void
+  onNodeDragStop: (node: Node, draggedNodes: Node[]) => void
   onNodeDragStart?: (node: Node) => void
   onConnect: (connection: Connection) => void
   onNodeClick: (node: Node) => void
@@ -80,6 +83,7 @@ export function MapCanvas({
   nodes,
   edges,
   mode,
+  interactionTool = 'pan',
   background,
   showGrid = true,
   snapEnabled = true,
@@ -135,8 +139,11 @@ export function MapCanvas({
     }
   }, [])
 
+  const isSelectTool = mode === 'edit' && interactionTool === 'select'
+
   return (
     <ReactFlow<MapNode, Edge<LinkEdgeData>>
+      className={isSelectTool ? 'map-flow-select' : 'map-flow-pan'}
       nodes={nodes}
       edges={edges}
       nodeTypes={nodeTypes}
@@ -144,7 +151,7 @@ export function MapCanvas({
       onInit={onInit}
       onNodesChange={onNodesChange}
       onEdgesChange={onEdgesChange}
-      onNodeDragStop={(_, node) => onNodeDragStop(node)}
+      onNodeDragStop={(_, node, draggedNodes) => onNodeDragStop(node, draggedNodes)}
       onNodeDragStart={(_, node) => onNodeDragStart?.(node)}
       onConnect={onConnect}
       onNodeClick={(_, node) => onNodeClick(node)}
@@ -180,6 +187,10 @@ export function MapCanvas({
       nodesDraggable={mode === 'edit'}
       nodesConnectable={mode === 'edit'}
       elementsSelectable
+      elevateNodesOnSelect={false}
+      selectionOnDrag={isSelectTool}
+      selectionMode={SelectionMode.Partial}
+      panOnDrag={isSelectTool ? [1, 2] : true}
       snapToGrid={mode === 'edit' && snapEnabled}
       snapGrid={SNAP_GRID}
       deleteKeyCode={null}

@@ -15,7 +15,15 @@ export default defineConfig({
   },
   build: {
     sourcemap: false,
-    chunkSizeWarningLimit: 900,
+    chunkSizeWarningLimit: 650,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ['react', 'react-dom', 'react-router-dom'],
+          xyflow: ['@xyflow/react'],
+        },
+      },
+    },
   },
   test: {
     environment: 'jsdom',

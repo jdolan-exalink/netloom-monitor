@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -33,6 +34,10 @@ func (a *API) enrollAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.store.EnrollAgent(r.Context(), req.Token, strings.TrimSpace(req.Name), req.Version)
+	if err == store.ErrNotFound && a.cfg.AgentEnrollToken != "" &&
+		subtle.ConstantTimeCompare([]byte(req.Token), []byte(a.cfg.AgentEnrollToken)) == 1 {
+		result, err = a.store.ReenrollBootstrapAgent(r.Context(), strings.TrimSpace(req.Name), req.Version)
+	}
 	if err != nil {
 		if err == store.ErrNotFound {
 			writeError(w, http.StatusUnauthorized, "invalid_token", "invalid enrollment token")
