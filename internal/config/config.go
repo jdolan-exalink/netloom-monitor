@@ -105,11 +105,18 @@ func Load() (Config, error) {
 	}
 
 	if cfg.Env == "production" {
-		if cfg.BootstrapAdminEmail == "" || cfg.BootstrapAdminEmail == DefaultAdminUser {
+		// Empty BOOTSTRAP_ADMIN_EMAIL + BOOTSTRAP_ADMIN_PASSWORD is valid in
+		// production: it defers first-admin creation to the /setup web wizard
+		// (ADR 0009). Only the insecure shipped defaults or half-set credentials
+		// are rejected.
+		if cfg.BootstrapAdminEmail == DefaultAdminUser {
 			return Config{}, errors.New("BOOTSTRAP_ADMIN_EMAIL must be changed from the default in production")
 		}
-		if cfg.BootstrapAdminPassword == "" || cfg.BootstrapAdminPassword == DefaultAdminPassword {
+		if cfg.BootstrapAdminPassword == DefaultAdminPassword {
 			return Config{}, errors.New("BOOTSTRAP_ADMIN_PASSWORD must be changed from the default in production")
+		}
+		if (cfg.BootstrapAdminEmail == "") != (cfg.BootstrapAdminPassword == "") {
+			return Config{}, errors.New("BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD must both be set or both be empty")
 		}
 		if cfg.AgentEnrollToken == "dev-agent-enroll-token-change-me" {
 			return Config{}, errors.New("AGENT_ENROLL_TOKEN must be changed in production")

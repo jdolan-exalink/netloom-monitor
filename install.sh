@@ -334,7 +334,7 @@ main() {
 
   require_root
   printf "\n${C_CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_RESET}\n"
-  printf "  ${C_CYAN}NetLoom Monitor${C_RESET} — Instalador automático (Docker Compose)\n"
+  printf "  ${C_CYAN}Netloom Monitor${C_RESET} — Instalador automático (Docker Compose)\n"
   printf "${C_CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_RESET}\n\n"
 
   install_base_packages
@@ -343,7 +343,11 @@ main() {
   generate_env
 
   info "Compilando e iniciando contenedores (esto toma ~1-2 min la primera vez)…"
-  compose_cmd up -d --build
+  if ! compose_cmd up -d --build; then
+    warn "Falló el inicio de contenedores. Últimos logs de core:"
+    compose_cmd logs --tail=30 core || true
+    die "No se pudo iniciar Netloom Monitor. Revisá los logs arriba."
+  fi
 
   install_cli
   setup_backup_cron

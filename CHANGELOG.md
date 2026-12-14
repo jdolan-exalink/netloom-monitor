@@ -2,6 +2,12 @@
 
 All notable changes to **NetLoom Monitor** will be documented in this file.
 
+## [0.1.1] - 2026-12-14
+
+### Fixed
+- **Fresh production install (`/setup` wizard mode)**: allow empty `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` when `APP_ENV=production` so first-run servers installed via `install.sh` boot cleanly into the interactive `/setup` admin wizard while still rejecting the insecure defaults (`admin` / `admin123`).
+- **`install.sh`**: print the last 30 lines of `core` logs automatically if `docker compose up` ever fails.
+
 ## [0.1.0] - 2026-12-14
 
 First minor milestone of **Netloom Monitor** (`https://github.com/jdolan-exalink/netloom-monitor`) with one-line `curl | sudo bash` installer, WiFi controllers (UniFi & Omada), enterprise NOC operations, multi-provider VPN & WAN live telemetry, and NetLoom 2.0 themes.
