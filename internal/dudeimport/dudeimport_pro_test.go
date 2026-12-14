@@ -1,10 +1,13 @@
 package dudeimport
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +42,72 @@ func TestExtractGzipExportDude(t *testing.T) {
 	}
 	if len(inv.Devices) != 1 || inv.Devices[0].Name != "rtr-edge" {
 		t.Fatalf("unexpected devices: %+v", inv.Devices)
+	}
+}
+
+func TestExtractTarGzAndZipDudeBackups(t *testing.T) {
+	rawPath := writeSQLite(t, `
+		create table device (id integer primary key, name text, ip text);
+		insert into device values (1, 'sw-core', '10.87.0.2');
+	`)
+	rawBytes, err := os.ReadFile(rawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) .tgz / .tar.gz archive (MikroTik /dude export-db style with nested dude.db)
+	tgzPath := filepath.Join(t.TempDir(), "dude-backup.tgz")
+	f, err := os.Create(tgzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(f)
+	tw := tar.NewWriter(gw)
+	_ = tw.WriteHeader(&tar.Header{Name: "files/readme.txt", Mode: 0644, Size: 5})
+	_, _ = tw.Write([]byte("hello"))
+	_ = tw.WriteHeader(&tar.Header{Name: "dude/dude.db", Mode: 0644, Size: int64(len(rawBytes))})
+	_, _ = tw.Write(rawBytes)
+	_ = tw.Close()
+	_ = gw.Close()
+	_ = f.Close()
+
+	inv, err := Extract(context.Background(), tgzPath)
+	if err != nil {
+		t.Fatalf("Extract .tgz dude backup failed: %v", err)
+	}
+	if len(inv.Devices) != 1 || inv.Devices[0].Name != "sw-core" {
+		t.Fatalf("unexpected .tgz devices: %+v", inv.Devices)
+	}
+
+	// 2) .zip archive containing dude.db
+	zipPath := filepath.Join(t.TempDir(), "dude-backup.zip")
+	zf, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	w, _ := zw.Create("dude.db")
+	_, _ = w.Write(rawBytes)
+	_ = zw.Close()
+	_ = zf.Close()
+
+	invZip, err := Extract(context.Background(), zipPath)
+	if err != nil {
+		t.Fatalf("Extract .zip dude backup failed: %v", err)
+	}
+	if len(invZip.Devices) != 1 || invZip.Devices[0].Name != "sw-core" {
+		t.Fatalf("unexpected .zip devices: %+v", invZip.Devices)
+	}
+
+	// 3) Gzipped XML export gives a clear actionable hint
+	xmlGz := filepath.Join(t.TempDir(), "export-xml.dude")
+	xf, _ := os.Create(xmlGz)
+	xgw := gzip.NewWriter(xf)
+	_, _ = xgw.Write([]byte(`<?xml version="1.0"?><dude><NetworkMap/></dude>`))
+	_ = xgw.Close()
+	_ = xf.Close()
+	if _, err := Extract(context.Background(), xmlGz); err == nil || !strings.Contains(err.Error(), "XML") {
+		t.Fatalf("expected clear XML error hint, got: %v", err)
 	}
 }
 

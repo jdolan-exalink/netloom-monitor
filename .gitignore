@@ -2,6 +2,11 @@
 .env
 # The Dude database copied in for diagnostics: it can hold device credentials.
 dude.db
+*.db
+*-db-dude*
+*.dude
+*.tgz
+*.tar.gz
 *-shm
 *-wal
 .env.local

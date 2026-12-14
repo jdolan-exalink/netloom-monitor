@@ -1,6 +1,9 @@
 package dudeimport
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"database/sql"
@@ -227,9 +230,9 @@ func Extract(ctx context.Context, path string) (*Inventory, error) {
 	return inv, nil
 }
 
-// openDudeDB validates the file header (transparently decompressing valid gzip
-// exports such as export.dude, while returning a clear error for corrupt gzip
-// or non-SQLite files) and opens it read-only.
+// openDudeDB validates the file header (transparently extracting SQLite3 from
+// raw dude.db, gzipped dude.db, .tgz/.tar.gz MikroTik /dude export-db archives,
+// .tar archives, and .zip archives) and opens it read-only.
 func openDudeDB(path string) (*sql.DB, func(), error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil, errors.New("dudeimport: database path is required")
@@ -238,7 +241,7 @@ func openDudeDB(path string) (*sql.DB, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("dudeimport: resolve %q: %w", path, err)
 	}
-	head := make([]byte, 16)
+	head := make([]byte, 512)
 	f, err := os.Open(abs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("dudeimport: open %q: %w", path, err)
@@ -252,14 +255,36 @@ func openDudeDB(path string) (*sql.DB, func(), error) {
 	}
 	var cleanup func()
 	openPath := abs
-	if n >= 2 && head[0] == 0x1f && head[1] == 0x8b {
-		tmpPath, err := decompressGzipSQLite(abs)
+	switch {
+	case isSQLiteHeader(head[:n]):
+		// Direct raw SQLite3 database file (dude.db)
+	case n >= 2 && head[0] == 0x1f && head[1] == 0x8b:
+		tmpPath, err := extractSQLiteFromGzip(abs)
 		if err != nil {
 			return nil, nil, fmt.Errorf("dudeimport: %q is a gzip archive that could not be extracted to SQLite3: %w", filepath.Base(path), err)
 		}
 		openPath = tmpPath
 		cleanup = func() { _ = os.Remove(tmpPath) }
-	} else if n < 16 || string(head[:16]) != "SQLite format 3\x00" {
+	case n >= 4 && head[0] == 'P' && head[1] == 'K' && head[2] == 0x03 && head[3] == 0x04:
+		tmpPath, err := extractSQLiteFromZip(abs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("dudeimport: %q is a zip archive that could not be extracted to SQLite3: %w", filepath.Base(path), err)
+		}
+		openPath = tmpPath
+		cleanup = func() { _ = os.Remove(tmpPath) }
+	case isTarHeader(head[:n]):
+		tf, err := os.Open(abs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("dudeimport: open tar %q: %w", path, err)
+		}
+		tmpPath, err := extractSQLiteFromTar(tf)
+		_ = tf.Close()
+		if err != nil {
+			return nil, nil, fmt.Errorf("dudeimport: %q is a tar archive that could not be extracted to SQLite3: %w", filepath.Base(path), err)
+		}
+		openPath = tmpPath
+		cleanup = func() { _ = os.Remove(tmpPath) }
+	default:
 		return nil, nil, fmt.Errorf("dudeimport: %q is not a SQLite3 database file", filepath.Base(path))
 	}
 
@@ -281,9 +306,18 @@ func openDudeDB(path string) (*sql.DB, func(), error) {
 	return db, cleanup, nil
 }
 
-const maxGzipDecompressBytes = 256 << 20 // 256 MiB safety cap
+const maxGzipDecompressBytes = 512 << 20 // 512 MiB safety cap
+const sqliteMagic = "SQLite format 3\x00"
 
-func decompressGzipSQLite(srcPath string) (string, error) {
+func isSQLiteHeader(b []byte) bool {
+	return len(b) >= 16 && string(b[:16]) == sqliteMagic
+}
+
+func isTarHeader(b []byte) bool {
+	return len(b) >= 263 && (string(b[257:262]) == "ustar" || string(b[257:263]) == "ustar\x00")
+}
+
+func extractSQLiteFromGzip(srcPath string) (string, error) {
 	f, err := os.Open(srcPath)
 	if err != nil {
 		return "", err
@@ -295,12 +329,79 @@ func decompressGzipSQLite(srcPath string) (string, error) {
 	}
 	defer func() { _ = gz.Close() }()
 
+	// Peek first 512 bytes to classify decompressed payload: raw SQLite3, TAR (.tgz/.tar.gz), SQL dump, or XML.
+	peek := make([]byte, 512)
+	pn, readErr := io.ReadFull(gz, peek)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return "", readErr
+	}
+	if pn == 0 {
+		return "", errors.New("empty gzip stream")
+	}
+	peek = peek[:pn]
+	stream := io.MultiReader(bytes.NewReader(peek), gz)
+
+	// 1) Raw gzipped SQLite3 database (e.g. dude.db.gz)
+	if isSQLiteHeader(peek) {
+		return writeStreamToTempSQLite(stream)
+	}
+
+	// 2) Gzipped TAR archive (.tgz / .tar.gz — standard MikroTik /dude export-db backup!)
+	if isTarHeader(peek) {
+		return extractSQLiteFromTar(stream)
+	}
+
+	// 3) Fallback: try reading as TAR anyway (older GNU/v7 tar without "ustar" magic)
+	// First spool to a temp file so we can inspect/re-read cleanly.
+	tmpAll, err := os.CreateTemp("", "monitorloom-dude-gz-*")
+	if err != nil {
+		return "", err
+	}
+	tmpAllPath := tmpAll.Name()
+	defer func() { _ = os.Remove(tmpAllPath) }()
+	n, err := io.Copy(tmpAll, io.LimitReader(stream, maxGzipDecompressBytes+1))
+	_ = tmpAll.Close()
+	if err != nil || n == 0 || n > maxGzipDecompressBytes {
+		if err != nil {
+			return "", err
+		}
+		return "", errors.New("empty or oversized gzip stream")
+	}
+	if tf, err := os.Open(tmpAllPath); err == nil {
+		extracted, tarErr := extractSQLiteFromTar(tf)
+		_ = tf.Close()
+		if tarErr == nil {
+			return extracted, nil
+		}
+	}
+
+	// 4) Detect ZIP nested inside gzip
+	if len(peek) >= 4 && peek[0] == 'P' && peek[1] == 'K' && peek[2] == 0x03 && peek[3] == 0x04 {
+		return extractSQLiteFromZip(tmpAllPath)
+	}
+
+	// 5) Detect MikroTik The Dude XML export (<dude> / <?xml) and return an actionable hint
+	trimmed := bytes.TrimSpace(peek)
+	if bytes.HasPrefix(trimmed, []byte("<?xml")) || bytes.HasPrefix(trimmed, []byte("<dude")) {
+		return "", errors.New("el archivo subido es un export XML de The Dude (<dude>), no la base SQLite dude.db; copiá el archivo dude.db desde Files en MikroTik o exportá con /dude export-db (archivo .tgz/.db)")
+	}
+
+	// 6) Detect SQLite SQL text dump (BEGIN TRANSACTION / PRAGMA / CREATE TABLE)
+	upper := strings.ToUpper(string(trimmed))
+	if strings.HasPrefix(upper, "PRAGMA ") || strings.HasPrefix(upper, "BEGIN ") || strings.HasPrefix(upper, "CREATE TABLE") {
+		return buildSQLiteFromSQLDump(tmpAllPath)
+	}
+
+	return "", errors.New("decompressed gzip content is not a SQLite3 database (ni un backup .tgz/.tar.gz con dude.db)")
+}
+
+func writeStreamToTempSQLite(r io.Reader) (string, error) {
 	tmp, err := os.CreateTemp("", "monitorloom-dude-*.db")
 	if err != nil {
 		return "", err
 	}
 	tmpPath := tmp.Name()
-	n, err := io.Copy(tmp, io.LimitReader(gz, maxGzipDecompressBytes+1))
+	n, err := io.Copy(tmp, io.LimitReader(r, maxGzipDecompressBytes+1))
 	if closeErr := tmp.Close(); closeErr != nil && err == nil {
 		err = closeErr
 	}
@@ -309,20 +410,136 @@ func decompressGzipSQLite(srcPath string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return "", errors.New("empty or oversized gzip stream")
+		return "", errors.New("empty or oversized SQLite stream")
 	}
-	// Verify SQLite3 header inside decompressed output.
-	tf, err := os.Open(tmpPath)
+	return tmpPath, nil
+}
+
+func extractSQLiteFromTar(r io.Reader) (string, error) {
+	tr := tar.NewReader(io.LimitReader(r, maxGzipDecompressBytes+1))
+	var bestPath string
+	var bestPriority int // 2 = dude.db, 1 = any other SQLite3 file
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			if bestPath != "" {
+				return bestPath, nil
+			}
+			return "", err
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			continue
+		}
+		if hdr.Size < 16 || hdr.Size > maxGzipDecompressBytes {
+			continue
+		}
+		magic := make([]byte, 16)
+		if _, err := io.ReadFull(tr, magic); err != nil {
+			continue
+		}
+		if !isSQLiteHeader(magic) {
+			continue
+		}
+		prio := 1
+		if strings.EqualFold(filepath.Base(hdr.Name), "dude.db") {
+			prio = 2
+		}
+		if prio <= bestPriority {
+			continue
+		}
+		tmpPath, err := writeStreamToTempSQLite(io.MultiReader(bytes.NewReader(magic), tr))
+		if err != nil {
+			continue
+		}
+		if bestPath != "" {
+			_ = os.Remove(bestPath)
+		}
+		bestPath = tmpPath
+		bestPriority = prio
+		if bestPriority == 2 {
+			return bestPath, nil
+		}
+	}
+	if bestPath != "" {
+		return bestPath, nil
+	}
+	return "", errors.New("tar archive does not contain a SQLite3 dude.db file")
+}
+
+func extractSQLiteFromZip(zipPath string) (string, error) {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = zr.Close() }()
+
+	var bestPath string
+	var bestPriority int
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() || f.UncompressedSize64 < 16 || f.UncompressedSize64 > maxGzipDecompressBytes {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			continue
+		}
+		magic := make([]byte, 16)
+		_, readErr := io.ReadFull(rc, magic)
+		if readErr != nil || !isSQLiteHeader(magic) {
+			_ = rc.Close()
+			continue
+		}
+		prio := 1
+		if strings.EqualFold(filepath.Base(f.Name), "dude.db") {
+			prio = 2
+		}
+		if prio <= bestPriority {
+			_ = rc.Close()
+			continue
+		}
+		tmpPath, err := writeStreamToTempSQLite(io.MultiReader(bytes.NewReader(magic), rc))
+		_ = rc.Close()
+		if err != nil {
+			continue
+		}
+		if bestPath != "" {
+			_ = os.Remove(bestPath)
+		}
+		bestPath = tmpPath
+		bestPriority = prio
+		if bestPriority == 2 {
+			return bestPath, nil
+		}
+	}
+	if bestPath != "" {
+		return bestPath, nil
+	}
+	return "", errors.New("zip archive does not contain a SQLite3 dude.db file")
+}
+
+func buildSQLiteFromSQLDump(sqlPath string) (string, error) {
+	raw, err := os.ReadFile(sqlPath)
+	if err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp("", "monitorloom-dude-sql-*.db")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: tmpPath}).String())
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		return "", err
 	}
-	hdr := make([]byte, 16)
-	hn, _ := tf.Read(hdr)
-	_ = tf.Close()
-	if hn < 16 || string(hdr) != "SQLite format 3\x00" {
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(string(raw)); err != nil {
 		_ = os.Remove(tmpPath)
-		return "", errors.New("decompressed gzip content is not a SQLite3 database")
+		return "", fmt.Errorf("failed to load SQLite SQL dump: %w", err)
 	}
 	return tmpPath, nil
 }

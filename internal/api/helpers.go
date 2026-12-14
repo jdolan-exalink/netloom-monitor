@@ -316,7 +316,7 @@ func (a *API) bodyLimit(next http.Handler) http.Handler {
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
 			limit := int64(4 << 20)
 			if r.URL.Path == "/api/v1/setup/dude/upload" {
-				limit = 64 << 20
+				limit = 128 << 20
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}

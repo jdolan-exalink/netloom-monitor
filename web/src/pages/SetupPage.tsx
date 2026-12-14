@@ -758,7 +758,7 @@ export function SetupPage() {
               <span>{t('Archivo de The Dude (dude.db o export.dude comprimido)')}</span>
               <input
                 type="file"
-                accept=".db,.dude,.gz,.sqlite,.sqlite3"
+                accept=".db,.dude,.gz,.tgz,.tar,.zip,.sqlite,.sqlite3"
                 disabled={busy || roleBlocked}
                 onChange={(e) => {
                   setDudeFile(e.target.files?.[0] ?? null)

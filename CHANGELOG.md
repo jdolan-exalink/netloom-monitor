@@ -2,6 +2,11 @@
 
 All notable changes to **NetLoom Monitor** will be documented in this file.
 
+## [0.1.2] - 2026-12-14
+
+### Fixed
+- **The Dude importer (`internal/dudeimport`)**: automatically extract `dude.db` from MikroTik `/dude export-db` `.tgz` / `.tar.gz`, `.tar`, `.zip`, and gzipped SQLite SQL dump backups (in addition to raw `dude.db` and `dude.db.gz`), detect XML exports (`<dude>`) with an actionable Spanish hint, and raise upload limit to 128 MiB.
+
 ## [0.1.1] - 2026-12-14
 
 ### Fixed
