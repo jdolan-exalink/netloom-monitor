@@ -1,6 +1,6 @@
 # Netloom Monitor
 
-**Versión actual:** `v0.2.0` · **Repositorio:** <https://github.com/jdolan-exalink/netloom-monitor>
+**Versión actual:** `v0.2.1` · **Repositorio:** <https://github.com/jdolan-exalink/netloom-monitor>
 
 **Netloom Monitor** es una plataforma NOC self-hosted en tiempo real para monitoreo de infraestructura, mapas de topología interactivos, virtualización Proxmox VE, redes WiFi (UniFi / Omada), VPNs multi-proveedor y seguridad perimetral — liviana, sin datos simulados y lista para desplegar en minutos con Docker Compose.
 

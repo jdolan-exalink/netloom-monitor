@@ -594,6 +594,35 @@ export interface MikrotikCheck {
   verify_tls: boolean
   username: string
   password: string
+  device_id?: string
+}
+
+export interface MikrotikSavedConfig {
+  configured: boolean
+  host?: string
+  port?: number
+  scheme?: 'https' | 'http'
+  mode?: 'rest'
+  verify_tls: boolean
+  username?: string
+  has_password: boolean
+  device_id?: string
+  device_name?: string
+  source?: 'global' | 'device' | string
+  updated_at?: string | null
+}
+
+export interface OpnsenseSavedConfig {
+  configured: boolean
+  host?: string
+  port?: number
+  scheme?: 'https' | 'http'
+  verify_tls: boolean
+  api_key?: string
+  has_secret: boolean
+  device_id?: string
+  device_name?: string
+  updated_at?: string | null
 }
 
 export interface MikrotikCheckItem {

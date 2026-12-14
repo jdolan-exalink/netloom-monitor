@@ -156,6 +156,8 @@ func (a *API) Router() http.Handler {
 			r.Get("/templates", a.listTemplates)
 			r.Get("/agents", a.listAgents)
 			r.Get("/tunnels", a.listTunnels)
+			r.Get("/setup/mikrotik/config", a.getMikrotikConfig)
+			r.Get("/setup/opnsense/config", a.getOpnsenseConfig)
 
 			// Servicios VPN multi-proveedor (NetBird, NetLoom 2.0,
 			// WireGuard en MikroTik y OPNsense) con usuarios en línea.
@@ -269,8 +271,10 @@ func (a *API) Router() http.Handler {
 				r.Post("/setup/mikrotik/check", a.mikrotikCheck)
 				r.Post("/setup/mikrotik/apply", a.mikrotikApply)
 				r.Post("/setup/mikrotik/credential", a.mikrotikCredential)
+				r.Delete("/setup/mikrotik/config", a.deleteMikrotikConfig)
 				r.Post("/setup/opnsense/check", a.opnsenseCheck)
 				r.Post("/setup/opnsense/credential", a.opnsenseCredential)
+				r.Delete("/setup/opnsense/config", a.deleteOpnsenseConfig)
 				r.Post("/setup/dude", a.setupDude)
 				r.Post("/setup/dude/upload", a.setupDudeUpload)
 			})

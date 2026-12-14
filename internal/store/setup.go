@@ -17,7 +17,7 @@ func (s *Store) SetupStatus(ctx context.Context) (*SetupStatus, error) {
 	var status SetupStatus
 	err := s.Pool.QueryRow(ctx, `
 		select (select count(*) from users) > 0,
-		       exists(select 1 from credentials where kind='mikrotik_api'),
+		       exists(select 1 from credentials where kind in ('mikrotik_api','mikrotik_device')),
 		       exists(select 1 from credentials where kind='opnsense_api'),
 		       (select count(*) from devices),
 		       (select count(*) from maps)`).

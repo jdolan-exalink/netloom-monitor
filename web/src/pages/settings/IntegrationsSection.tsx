@@ -1,11 +1,13 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import type {
   Device,
   DudeImportResult,
   MikrotikApplyResult,
   MikrotikCheckResult,
+  MikrotikSavedConfig,
   OpnsenseReport,
+  OpnsenseSavedConfig,
   SetupStatus,
   TunnelsResponse,
 } from '../../api/types'
@@ -21,7 +23,7 @@ interface Props {
   reload: () => Promise<void>
 }
 
-type Busy = 'check' | 'apply' | 'credential' | 'import' | null
+type Busy = 'check' | 'apply' | 'credential' | 'import' | 'delete' | null
 
 function fail(err: unknown, fallback: string) {
   return err instanceof Error ? err.message : fallback
@@ -54,38 +56,108 @@ function CardHead({
 
 /* ------------------------------------------------------------------ MikroTik */
 
-function MikrotikCard({ configured, reload }: { configured: boolean; reload: () => Promise<void> }) {
+function MikrotikCard({
+  configured,
+  savedConfig,
+  devices,
+  reload,
+  reloadConfig,
+}: {
+  configured: boolean
+  savedConfig: MikrotikSavedConfig | null
+  devices: Device[]
+  reload: () => Promise<void>
+  reloadConfig: () => Promise<void>
+}) {
   const t = useT()
   const [form, setForm] = useState({
     host: '',
     port: '443',
-    scheme: 'https',
+    scheme: 'https' as 'https' | 'http',
     verify_tls: false,
     username: '',
     password: '',
+    device_id: '',
   })
   const [busy, setBusy] = useState<Busy>(null)
   const [report, setReport] = useState<MikrotikCheckResult | null>(null)
   const [applied, setApplied] = useState<MikrotikApplyResult['applied'] | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const [probingLive, setProbingLive] = useState(false)
 
-  const ready = Boolean(form.host.trim() && form.username && form.password)
+  // Hydrate form fields from saved integration metadata whenever it loads/updates.
+  useEffect(() => {
+    if (!savedConfig?.configured) return
+    setForm((cur) => ({
+      ...cur,
+      host: savedConfig.host || cur.host,
+      port: String(savedConfig.port || (savedConfig.scheme === 'http' ? 80 : 443)),
+      scheme: (savedConfig.scheme === 'http' ? 'http' : 'https') as 'https' | 'http',
+      verify_tls: Boolean(savedConfig.verify_tls),
+      username: savedConfig.username || cur.username,
+      device_id: savedConfig.device_id || cur.device_id,
+    }))
+  }, [
+    savedConfig?.configured,
+    savedConfig?.host,
+    savedConfig?.port,
+    savedConfig?.scheme,
+    savedConfig?.verify_tls,
+    savedConfig?.username,
+    savedConfig?.device_id,
+  ])
+
+  // Auto-probe the saved MikroTik once when already configured so the user
+  // immediately sees live status (Integrado · RouterOS X.Y / Error).
+  useEffect(() => {
+    if (!savedConfig?.configured || !savedConfig.host) return
+    let cancelled = false
+    setProbingLive(true)
+    api
+      .mikrotikCheck({
+        host: savedConfig.host,
+        port: savedConfig.port || (savedConfig.scheme === 'http' ? 80 : 443),
+        scheme: savedConfig.scheme === 'http' ? 'http' : 'https',
+        mode: 'rest',
+        verify_tls: Boolean(savedConfig.verify_tls),
+        username: savedConfig.username || '',
+        password: '',
+        ...(savedConfig.device_id ? { device_id: savedConfig.device_id } : {}),
+      })
+      .then((res) => {
+        if (!cancelled) setReport(res)
+      })
+      .catch(() => {
+        // Keep silent on background probe; user can click "Probar conexión" for details.
+      })
+      .finally(() => {
+        if (!cancelled) setProbingLive(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [savedConfig?.configured, savedConfig?.host, savedConfig?.port, savedConfig?.scheme, savedConfig?.username])
+
+  const isConfigured = Boolean(configured || savedConfig?.configured)
+  const hasSavedPassword = Boolean(savedConfig?.configured && savedConfig.has_password)
+  const ready = Boolean(form.host.trim() && form.username.trim() && (form.password || hasSavedPassword))
 
   function body() {
     return {
       host: form.host.trim(),
-      port: Number(form.port) || 443,
-      scheme: form.scheme as 'https' | 'http',
+      port: Number(form.port) || (form.scheme === 'http' ? 80 : 443),
+      scheme: form.scheme,
       mode: 'rest' as const,
       verify_tls: form.verify_tls,
-      username: form.username,
+      username: form.username.trim(),
       password: form.password,
+      ...(form.device_id ? { device_id: form.device_id } : {}),
     }
   }
 
-  async function runCheck(event: FormEvent) {
-    event.preventDefault()
+  async function runCheck(event?: FormEvent) {
+    event?.preventDefault()
     setBusy('check')
     setError('')
     setApplied(null)
@@ -123,13 +195,50 @@ function MikrotikCard({ configured, reload }: { configured: boolean; reload: () 
       const credential = await api.mikrotikCredential(body())
       setSaved(credential.name)
       setForm((current) => ({ ...current, password: '' }))
-      await reload()
+      await Promise.all([reload(), reloadConfig()])
     } catch (err) {
       setError(fail(err, t('No se pudo guardar la credencial de monitoreo')))
     } finally {
       setBusy(null)
     }
   }
+
+  async function disconnect() {
+    if (!window.confirm(t('¿Desconectar y eliminar la credencial global de MikroTik?'))) return
+    setBusy('delete')
+    setError('')
+    setSaved(null)
+    try {
+      await api.deleteMikrotikConfig()
+      setReport(null)
+      setApplied(null)
+      setForm({ host: '', port: '443', scheme: 'https', verify_tls: false, username: '', password: '', device_id: '' })
+      await Promise.all([reload(), reloadConfig()])
+    } catch (err) {
+      setError(fail(err, t('No se pudo eliminar la configuración de MikroTik')))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const chipState = !isConfigured
+    ? 'pending'
+    : report
+      ? report.reachable
+        ? 'ok'
+        : 'error'
+      : 'ok'
+  const chipLabel = !isConfigured
+    ? t('Sin configurar')
+    : probingLive
+      ? t('Integrado · Verificando…')
+      : report?.reachable
+        ? report.version
+          ? t('Integrado · RouterOS {v}', { v: report.version })
+          : t('Integrado · En línea')
+        : report && !report.reachable
+          ? t('Integrado · Sin respuesta')
+          : t('Integrado')
 
   return (
     <section className="panel integration-card">
@@ -139,17 +248,70 @@ function MikrotikCard({ configured, reload }: { configured: boolean; reload: () 
         description={t(
           'Auditoría de solo lectura, reglas de logging/detección y credencial sellada para el agente y el worker.',
         )}
-        chip={
-          <StatusChip
-            state={configured ? 'ok' : 'pending'}
-            label={configured ? t('Configurado') : t('Sin configurar')}
-          />
-        }
+        chip={<StatusChip state={chipState} label={chipLabel} />}
       />
+
+      {savedConfig?.configured ? (
+        <div
+          className="setup-result"
+          style={{
+            marginBottom: 14,
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div className="setup-result-head" style={{ marginBottom: 0 }}>
+              <span className={`dot ${report ? (report.reachable ? 'status-up' : 'status-down') : 'status-up'}`} />
+              <strong>
+                {t('Integrado con')} <span className="mono">{savedConfig.scheme || 'https'}://{savedConfig.host}:{savedConfig.port || 443}</span>
+              </strong>
+              {savedConfig.source === 'device' ? (
+                <span className="badge">{t('Desde equipo')}</span>
+              ) : null}
+            </div>
+            <p className="hint" style={{ margin: 0 }}>
+              {t('Usuario')}: <strong className="mono">{savedConfig.username || '—'}</strong>
+              {savedConfig.device_name ? (
+                <> · {t('Equipo vinculado')}: <strong>{savedConfig.device_name}</strong></>
+              ) : null}
+              {report?.version ? (
+                <> · RouterOS <strong className="mono">{report.version}</strong></>
+              ) : null}
+              {savedConfig.updated_at ? (
+                <> · {t('Guardado {when}', { when: relativeTime(savedConfig.updated_at) })}</>
+              ) : null}
+            </p>
+          </div>
+          <div className="action-row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="button ghost small"
+              disabled={Boolean(busy) || probingLive}
+              onClick={() => void runCheck()}
+            >
+              {busy === 'check' || probingLive ? t('Probando…') : t('Probar conexión')}
+            </button>
+            {savedConfig.source !== 'device' ? (
+              <button
+                type="button"
+                className="button ghost small"
+                disabled={Boolean(busy)}
+                onClick={() => void disconnect()}
+              >
+                {busy === 'delete' ? t('Eliminando…') : t('Desconectar')}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       <form className="form-grid" onSubmit={runCheck}>
         <label className="field">
-          <span>{t('Host *')}</span>
+          <span>{t('Host / IP *')}</span>
           <input
             required
             placeholder="192.0.2.1"
@@ -192,14 +354,30 @@ function MikrotikCard({ configured, reload }: { configured: boolean; reload: () 
           />
         </label>
         <label className="field">
-          <span>{t('Contraseña *')}</span>
+          <span>{hasSavedPassword ? t('Contraseña (opcional al editar)') : t('Contraseña *')}</span>
           <input
             type="password"
-            required
+            required={!hasSavedPassword}
             autoComplete="new-password"
+            placeholder={hasSavedPassword ? t('•••••••• (guardada — dejá vacío para mantener)') : ''}
             value={form.password}
             onChange={(event) => setForm({ ...form, password: event.target.value })}
           />
+        </label>
+        <label className="field">
+          <span>{t('Dispositivo del inventario')}</span>
+          <select
+            value={form.device_id}
+            onChange={(event) => setForm({ ...form, device_id: event.target.value })}
+          >
+            <option value="">{t('Auto-vincular por IP')}</option>
+            {devices.map((device) => (
+              <option key={device.id} value={device.id}>
+                {device.name}
+                {device.primary_ip ? ` · ${device.primary_ip}` : ''}
+              </option>
+            ))}
+          </select>
         </label>
         <div className="field">
           <span>{t('Certificado')}</span>
@@ -220,12 +398,16 @@ function MikrotikCard({ configured, reload }: { configured: boolean; reload: () 
               {busy === 'check' ? t('Verificando…') : t('1. Verificar conexión')}
             </button>
             <button
-              className={`button ${report?.reachable ? 'primary' : 'ghost'}`}
+              className={`button ${report?.reachable || isConfigured ? 'primary' : 'ghost'}`}
               type="button"
               disabled={Boolean(busy) || !ready}
               onClick={() => void saveCredential()}
             >
-              {busy === 'credential' ? t('Guardando…') : t('2. Guardar credencial')}
+              {busy === 'credential'
+                ? t('Guardando…')
+                : isConfigured
+                  ? t('2. Actualizar credencial')
+                  : t('2. Guardar credencial')}
             </button>
             <button
               className="button ghost"
@@ -325,18 +507,22 @@ function MikrotikCard({ configured, reload }: { configured: boolean; reload: () 
 
 function OpnsenseCard({
   configured,
+  savedConfig,
   devices,
   reload,
+  reloadConfig,
 }: {
   configured: boolean
+  savedConfig: OpnsenseSavedConfig | null
   devices: Device[]
   reload: () => Promise<void>
+  reloadConfig: () => Promise<void>
 }) {
   const t = useT()
   const [form, setForm] = useState({
     host: '',
     port: '443',
-    scheme: 'https',
+    scheme: 'https' as 'https' | 'http',
     verify_tls: false,
     api_key: '',
     api_secret: '',
@@ -346,23 +532,73 @@ function OpnsenseCard({
   const [report, setReport] = useState<OpnsenseReport | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const [probingLive, setProbingLive] = useState(false)
 
-  const ready = Boolean(form.host.trim() && form.api_key && form.api_secret)
+  useEffect(() => {
+    if (!savedConfig?.configured) return
+    setForm((cur) => ({
+      ...cur,
+      host: savedConfig.host || cur.host,
+      port: String(savedConfig.port || (savedConfig.scheme === 'http' ? 80 : 443)),
+      scheme: (savedConfig.scheme === 'http' ? 'http' : 'https') as 'https' | 'http',
+      verify_tls: Boolean(savedConfig.verify_tls),
+      api_key: savedConfig.api_key || cur.api_key,
+      device_id: savedConfig.device_id || cur.device_id,
+    }))
+  }, [
+    savedConfig?.configured,
+    savedConfig?.host,
+    savedConfig?.port,
+    savedConfig?.scheme,
+    savedConfig?.verify_tls,
+    savedConfig?.api_key,
+    savedConfig?.device_id,
+  ])
+
+  useEffect(() => {
+    if (!savedConfig?.configured || !savedConfig.host) return
+    let cancelled = false
+    setProbingLive(true)
+    api
+      .opnsenseCheck({
+        host: savedConfig.host,
+        port: savedConfig.port || (savedConfig.scheme === 'http' ? 80 : 443),
+        scheme: savedConfig.scheme === 'http' ? 'http' : 'https',
+        verify_tls: Boolean(savedConfig.verify_tls),
+        api_key: savedConfig.api_key || '',
+        api_secret: '',
+        ...(savedConfig.device_id ? { device_id: savedConfig.device_id } : {}),
+      })
+      .then((res) => {
+        if (!cancelled) setReport(res)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setProbingLive(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [savedConfig?.configured, savedConfig?.host, savedConfig?.port, savedConfig?.scheme, savedConfig?.api_key])
+
+  const isConfigured = Boolean(configured || savedConfig?.configured)
+  const hasSavedSecret = Boolean(savedConfig?.configured && savedConfig.has_secret)
+  const ready = Boolean(form.host.trim() && form.api_key.trim() && (form.api_secret || hasSavedSecret))
 
   function body() {
     return {
       host: form.host.trim(),
-      port: Number(form.port) || 443,
-      scheme: form.scheme as 'https' | 'http',
+      port: Number(form.port) || (form.scheme === 'http' ? 80 : 443),
+      scheme: form.scheme,
       verify_tls: form.verify_tls,
-      api_key: form.api_key,
+      api_key: form.api_key.trim(),
       api_secret: form.api_secret,
       ...(form.device_id ? { device_id: form.device_id } : {}),
     }
   }
 
-  async function runCheck(event: FormEvent) {
-    event.preventDefault()
+  async function runCheck(event?: FormEvent) {
+    event?.preventDefault()
     setBusy('check')
     setError('')
     setSaved(null)
@@ -383,13 +619,49 @@ function OpnsenseCard({
       const credential = await api.opnsenseCredential(body())
       setSaved(credential.name)
       setForm((current) => ({ ...current, api_secret: '' }))
-      await reload()
+      await Promise.all([reload(), reloadConfig()])
     } catch (err) {
       setError(fail(err, t('No se pudo guardar la configuración de OPNsense')))
     } finally {
       setBusy(null)
     }
   }
+
+  async function disconnect() {
+    if (!window.confirm(t('¿Desconectar y eliminar la credencial de OPNsense?'))) return
+    setBusy('delete')
+    setError('')
+    setSaved(null)
+    try {
+      await api.deleteOpnsenseConfig()
+      setReport(null)
+      setForm({ host: '', port: '443', scheme: 'https', verify_tls: false, api_key: '', api_secret: '', device_id: '' })
+      await Promise.all([reload(), reloadConfig()])
+    } catch (err) {
+      setError(fail(err, t('No se pudo eliminar la configuración de OPNsense')))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const chipState = !isConfigured
+    ? 'pending'
+    : report
+      ? report.reachable && report.authorized
+        ? 'ok'
+        : 'error'
+      : 'ok'
+  const chipLabel = !isConfigured
+    ? t('Sin configurar')
+    : probingLive
+      ? t('Integrado · Verificando…')
+      : report?.reachable && report?.authorized
+        ? report.version
+          ? t('Integrado · OPNsense {v}', { v: report.version })
+          : t('Integrado · En línea')
+        : report
+          ? t('Integrado · Error')
+          : t('Integrado')
 
   return (
     <section className="panel integration-card">
@@ -399,17 +671,59 @@ function OpnsenseCard({
         description={t(
           'API key/secret para leer el log de firewall y las alias. El worker AttackMap trae los eventos en vivo.',
         )}
-        chip={
-          <StatusChip
-            state={configured ? 'ok' : 'pending'}
-            label={configured ? t('Configurado') : t('Sin configurar')}
-          />
-        }
+        chip={<StatusChip state={chipState} label={chipLabel} />}
       />
+
+      {savedConfig?.configured ? (
+        <div
+          className="setup-result"
+          style={{
+            marginBottom: 14,
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div className="setup-result-head" style={{ marginBottom: 0 }}>
+              <span className={`dot ${report ? (report.reachable && report.authorized ? 'status-up' : 'status-down') : 'status-up'}`} />
+              <strong>
+                {t('Integrado con')} <span className="mono">{savedConfig.scheme || 'https'}://{savedConfig.host}:{savedConfig.port || 443}</span>
+              </strong>
+            </div>
+            <p className="hint" style={{ margin: 0 }}>
+              {savedConfig.device_name ? (
+                <>{t('Equipo vinculado')}: <strong>{savedConfig.device_name}</strong> · </>
+              ) : null}
+              {savedConfig.updated_at ? t('Guardado {when}', { when: relativeTime(savedConfig.updated_at) }) : ''}
+            </p>
+          </div>
+          <div className="action-row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="button ghost small"
+              disabled={Boolean(busy) || probingLive}
+              onClick={() => void runCheck()}
+            >
+              {busy === 'check' || probingLive ? t('Probando…') : t('Probar conexión')}
+            </button>
+            <button
+              type="button"
+              className="button ghost small"
+              disabled={Boolean(busy)}
+              onClick={() => void disconnect()}
+            >
+              {busy === 'delete' ? t('Eliminando…') : t('Desconectar')}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <form className="form-grid" onSubmit={runCheck}>
         <label className="field">
-          <span>{t('Host *')}</span>
+          <span>{t('Host / IP *')}</span>
           <input
             required
             placeholder="192.0.2.2"
@@ -448,11 +762,12 @@ function OpnsenseCard({
           />
         </label>
         <label className="field">
-          <span>{t('API Secret *')}</span>
+          <span>{hasSavedSecret ? t('API Secret (opcional al editar)') : t('API Secret *')}</span>
           <input
             type="password"
-            required
+            required={!hasSavedSecret}
             autoComplete="new-password"
+            placeholder={hasSavedSecret ? t('•••••••• (guardado — dejá vacío para mantener)') : ''}
             value={form.api_secret}
             onChange={(event) => setForm({ ...form, api_secret: event.target.value })}
           />
@@ -709,7 +1024,25 @@ type IntegrationTab = 'mikrotik' | 'opnsense' | 'dude' | 'tunnels'
 export function IntegrationsSection({ status, devices, tunnels, reload }: Props) {
   const t = useT()
   const [activeTab, setActiveTab] = useState<IntegrationTab>('mikrotik')
-  const configured = [status?.mikrotik_configured, status?.opnsense_configured].filter(Boolean).length
+  const [mikrotikSaved, setMikrotikSaved] = useState<MikrotikSavedConfig | null>(null)
+  const [opnsenseSaved, setOpnsenseSaved] = useState<OpnsenseSavedConfig | null>(null)
+
+  const loadSavedConfigs = useCallback(async () => {
+    const [mk, opn] = await Promise.all([
+      api.mikrotikConfig().catch(() => null),
+      api.opnsenseConfig().catch(() => null),
+    ])
+    setMikrotikSaved(mk)
+    setOpnsenseSaved(opn)
+  }, [])
+
+  useEffect(() => {
+    void loadSavedConfigs()
+  }, [loadSavedConfigs])
+
+  const mikrotikActive = Boolean(status?.mikrotik_configured || mikrotikSaved?.configured)
+  const opnsenseActive = Boolean(status?.opnsense_configured || opnsenseSaved?.configured)
+  const configured = [mikrotikActive, opnsenseActive].filter(Boolean).length
   const tunnelItems = tunnels?.items ?? []
   const activeTunnels = tunnelItems.filter((item) => item.active).length
   const readyTunnels = tunnelItems.filter((item) => !item.disabled).length
@@ -732,10 +1065,16 @@ export function IntegrationsSection({ status, devices, tunnels, reload }: Props)
           className={`integration-tab${activeTab === 'mikrotik' ? ' active' : ''}`}
           onClick={() => setActiveTab('mikrotik')}
         >
-          <span className={`dot ${status?.mikrotik_configured ? 'status-up' : 'status-unknown'}`} />
+          <span className={`dot ${mikrotikActive ? 'status-up' : 'status-unknown'}`} />
           <div>
             <strong>MikroTik RouterOS</strong>
-            <small>{status?.mikrotik_configured ? t('Configurado') : t('Pendiente')}</small>
+            <small>
+              {mikrotikActive
+                ? mikrotikSaved?.host
+                  ? `${t('Integrado')} · ${mikrotikSaved.host}`
+                  : t('Integrado')
+                : t('Pendiente')}
+            </small>
           </div>
         </button>
 
@@ -746,10 +1085,16 @@ export function IntegrationsSection({ status, devices, tunnels, reload }: Props)
           className={`integration-tab${activeTab === 'opnsense' ? ' active' : ''}`}
           onClick={() => setActiveTab('opnsense')}
         >
-          <span className={`dot ${status?.opnsense_configured ? 'status-up' : 'status-unknown'}`} />
+          <span className={`dot ${opnsenseActive ? 'status-up' : 'status-unknown'}`} />
           <div>
             <strong>OPNsense</strong>
-            <small>{status?.opnsense_configured ? t('Configurado') : t('Pendiente')}</small>
+            <small>
+              {opnsenseActive
+                ? opnsenseSaved?.host
+                  ? `${t('Integrado')} · ${opnsenseSaved.host}`
+                  : t('Integrado')
+                : t('Pendiente')}
+            </small>
           </div>
         </button>
 
@@ -786,10 +1131,22 @@ export function IntegrationsSection({ status, devices, tunnels, reload }: Props)
 
       <div className="settings-stack">
         {activeTab === 'mikrotik' ? (
-          <MikrotikCard configured={Boolean(status?.mikrotik_configured)} reload={reload} />
+          <MikrotikCard
+            configured={mikrotikActive}
+            savedConfig={mikrotikSaved}
+            devices={devices}
+            reload={reload}
+            reloadConfig={loadSavedConfigs}
+          />
         ) : null}
         {activeTab === 'opnsense' ? (
-          <OpnsenseCard configured={Boolean(status?.opnsense_configured)} devices={devices} reload={reload} />
+          <OpnsenseCard
+            configured={opnsenseActive}
+            savedConfig={opnsenseSaved}
+            devices={devices}
+            reload={reload}
+            reloadConfig={loadSavedConfigs}
+          />
         ) : null}
         {activeTab === 'dude' ? (
           <DudeCard deviceCount={status?.device_count ?? 0} reload={reload} />

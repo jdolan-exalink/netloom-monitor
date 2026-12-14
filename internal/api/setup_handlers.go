@@ -174,6 +174,136 @@ func (a *API) setupAdmin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// mikrotikConfigResponse exposes non-secret metadata of the stored MikroTik
+// integration so Settings / Setup can display the saved IP, port, scheme,
+// username, linked device, and integration status without ever returning the
+// password.
+type mikrotikConfigResponse struct {
+	Configured  bool       `json:"configured"`
+	Host        string     `json:"host,omitempty"`
+	Port        int        `json:"port,omitempty"`
+	Scheme      string     `json:"scheme,omitempty"`
+	Mode        string     `json:"mode,omitempty"`
+	VerifyTLS   bool       `json:"verify_tls"`
+	Username    string     `json:"username,omitempty"`
+	HasPassword bool       `json:"has_password"`
+	DeviceID    string     `json:"device_id,omitempty"`
+	DeviceName  string     `json:"device_name,omitempty"`
+	Source      string     `json:"source,omitempty"` // "global" or "device"
+	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
+}
+
+func (a *API) getMikrotikConfig(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.requirePrincipal(w, r)
+	if !ok {
+		return
+	}
+	cfg, source, updatedAt, err := a.loadMikrotikConfigWithMeta(r.Context(), p.TenantID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusOK, mikrotikConfigResponse{Configured: false})
+		return
+	}
+	if err != nil {
+		a.handleStoreError(w, err)
+		return
+	}
+	port := cfg.Port
+	if port <= 0 {
+		if cfg.Scheme == "http" {
+			port = 80
+		} else {
+			port = 443
+		}
+	}
+	scheme := cfg.Scheme
+	if scheme == "" {
+		scheme = "https"
+	}
+	mode := cfg.Mode
+	if mode == "" {
+		mode = "rest"
+	}
+	var devName string
+	if cfg.DeviceID != "" {
+		if dev, devErr := a.store.Device(r.Context(), p.TenantID, cfg.DeviceID); devErr == nil && dev != nil {
+			devName = dev.Name
+		}
+	}
+	writeJSON(w, http.StatusOK, mikrotikConfigResponse{
+		Configured:  true,
+		Host:        cfg.Host,
+		Port:        port,
+		Scheme:      scheme,
+		Mode:        mode,
+		VerifyTLS:   cfg.VerifyTLS,
+		Username:    cfg.Username,
+		HasPassword: cfg.Password != "",
+		DeviceID:    cfg.DeviceID,
+		DeviceName:  devName,
+		Source:      source,
+		UpdatedAt:   updatedAt,
+	})
+}
+
+func (a *API) deleteMikrotikConfig(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.requirePrincipal(w, r)
+	if !ok {
+		return
+	}
+	creds, err := a.store.Credentials(r.Context(), p.TenantID)
+	if err != nil {
+		a.handleStoreError(w, err)
+		return
+	}
+	deleted := 0
+	for _, cred := range creds {
+		if cred.Kind == "mikrotik_api" {
+			if _, err := a.store.DeleteCredential(r.Context(), p.TenantID, cred.ID); err != nil {
+				a.handleStoreError(w, err)
+				return
+			}
+			deleted++
+		}
+	}
+	if deleted > 0 {
+		_ = a.store.Audit(r.Context(), p.TenantID, p.UserID, p.Role, "mikrotik.disconnected", "mikrotik", "global",
+			map[string]any{"deleted": deleted}, clientIP(r))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+}
+
+// fillSavedMikrotikDefaults merges saved vault fields into req when the user
+// tests/applies/updates an existing integration without retyping the password
+// (or tests the currently stored configuration with an empty payload).
+func (a *API) fillSavedMikrotikDefaults(ctx context.Context, tenantID string, req *mikrotikRequest) {
+	if req.Password != "" && req.Host != "" && req.Username != "" {
+		return
+	}
+	saved, err := a.loadMikrotikConfig(ctx, tenantID)
+	if err != nil || saved == nil {
+		return
+	}
+	if strings.TrimSpace(req.Host) == "" {
+		req.Host = saved.Host
+		if req.Port <= 0 {
+			req.Port = saved.Port
+		}
+		if req.Scheme == "" {
+			req.Scheme = saved.Scheme
+		}
+		req.VerifyTLS = saved.VerifyTLS
+	}
+	if strings.TrimSpace(req.Username) == "" {
+		req.Username = saved.Username
+	}
+	if req.Password == "" {
+		req.Password = saved.Password
+	}
+	if strings.TrimSpace(req.DeviceID) == "" && strings.EqualFold(strings.TrimSpace(req.Host), strings.TrimSpace(saved.Host)) {
+		req.DeviceID = saved.DeviceID
+	}
+}
+
 // mikrotikCheck runs the read-only prerequisite audit (PRD §14: the wizard
 // may inspect but not write without confirmation).
 func (a *API) mikrotikCheck(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +316,7 @@ func (a *API) mikrotikCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_error", "invalid JSON body")
 		return
 	}
+	a.fillSavedMikrotikDefaults(r.Context(), p.TenantID, &req)
 	if err := req.normalize(); err != nil {
 		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
@@ -212,6 +343,7 @@ func (a *API) mikrotikApply(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_error", "invalid JSON body")
 		return
 	}
+	a.fillSavedMikrotikDefaults(r.Context(), p.TenantID, &req.mikrotikRequest)
 	if err := req.mikrotikRequest.normalize(); err != nil {
 		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
@@ -254,6 +386,7 @@ func (a *API) mikrotikCredential(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_error", "invalid JSON body")
 		return
 	}
+	a.fillSavedMikrotikDefaults(r.Context(), p.TenantID, &req)
 	if err := req.normalize(); err != nil {
 		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
@@ -281,7 +414,8 @@ func (a *API) mikrotikCredential(w http.ResponseWriter, r *http.Request) {
 }
 
 // storeMikrotikCredential seals cfg into the vault, replacing any previous
-// credential for the same host. It performs no auditing: callers do.
+// global MikroTik credential of the tenant so changing IP never leaves stale
+// rows. It performs no auditing: callers do.
 func (a *API) storeMikrotikCredential(ctx context.Context, tenantID string, cfg mikrotikConfig) (*store.Credential, error) {
 	if a.sealer == nil {
 		return nil, errors.New("encryption unavailable")
@@ -300,7 +434,7 @@ func (a *API) storeMikrotikCredential(ctx context.Context, tenantID string, cfg 
 		return nil, err
 	}
 	for _, cred := range existing {
-		if cred.Name == name && cred.Kind == "mikrotik_api" {
+		if cred.Kind == "mikrotik_api" {
 			if _, err := a.store.DeleteCredential(ctx, tenantID, cred.ID); err != nil {
 				return nil, err
 			}
@@ -312,40 +446,52 @@ func (a *API) storeMikrotikCredential(ctx context.Context, tenantID string, cfg 
 // loadMikrotikConfig returns the sealed monitoring configuration for a
 // tenant, decrypted in memory. Used by the worker and agent endpoints only.
 func (a *API) loadMikrotikConfig(ctx context.Context, tenantID string) (*mikrotikConfig, error) {
+	cfg, _, _, err := a.loadMikrotikConfigWithMeta(ctx, tenantID)
+	return cfg, err
+}
+
+func (a *API) loadMikrotikConfigWithMeta(ctx context.Context, tenantID string) (*mikrotikConfig, string, *time.Time, error) {
 	if a.sealer == nil {
-		return nil, store.ErrNotFound
+		return nil, "", nil, store.ErrNotFound
 	}
 	creds, err := a.store.Credentials(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
-	var targetID, fallbackDeviceID string
+	var targetID, fallbackDeviceID, source string
+	var createdAt *time.Time
 	for _, cred := range creds {
 		if cred.Kind == "mikrotik_api" {
 			targetID = cred.ID
+			source = "global"
+			ts := cred.CreatedAt
+			createdAt = &ts
 			break
 		}
 		if targetID == "" && cred.Kind == "mikrotik_device" {
 			targetID = cred.ID
+			source = "device"
+			ts := cred.CreatedAt
+			createdAt = &ts
 			if strings.HasPrefix(cred.Name, "mikrotik_device:") {
 				fallbackDeviceID = strings.TrimPrefix(cred.Name, "mikrotik_device:")
 			}
 		}
 	}
 	if targetID == "" {
-		return nil, store.ErrNotFound
+		return nil, "", nil, store.ErrNotFound
 	}
 	ciphertext, nonce, err := a.store.CredentialSecret(ctx, tenantID, targetID)
 	if err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
 	plain, err := a.sealer.Open(ciphertext, nonce)
 	if err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
 	var cfg mikrotikConfig
 	if err := json.Unmarshal(plain, &cfg); err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
 	if strings.TrimSpace(cfg.DeviceID) == "" && fallbackDeviceID != "" {
 		cfg.DeviceID = fallbackDeviceID
@@ -363,7 +509,7 @@ func (a *API) loadMikrotikConfig(ctx context.Context, tenantID string) (*mikroti
 			cfg.Port = 443
 		}
 	}
-	return &cfg, nil
+	return &cfg, source, createdAt, nil
 }
 
 // findMikrotikDeviceID auto-resolves the inventory UUID matching a MikroTik

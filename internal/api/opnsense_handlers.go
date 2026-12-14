@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/monitorloom/monitorloom/internal/opnsense"
 	"github.com/monitorloom/monitorloom/internal/store"
@@ -71,6 +72,118 @@ func (req *opnsenseRequest) client() opnsense.Config {
 	}
 }
 
+type opnsenseConfigResponse struct {
+	Configured bool       `json:"configured"`
+	Host       string     `json:"host,omitempty"`
+	Port       int        `json:"port,omitempty"`
+	Scheme     string     `json:"scheme,omitempty"`
+	VerifyTLS  bool       `json:"verify_tls"`
+	APIKey     string     `json:"api_key,omitempty"`
+	HasSecret  bool       `json:"has_secret"`
+	DeviceID   string     `json:"device_id,omitempty"`
+	DeviceName string     `json:"device_name,omitempty"`
+	UpdatedAt  *time.Time `json:"updated_at,omitempty"`
+}
+
+func (a *API) getOpnsenseConfig(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.requirePrincipal(w, r)
+	if !ok {
+		return
+	}
+	cfg, updatedAt, err := a.loadOpnsenseConfigWithMeta(r.Context(), p.TenantID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusOK, opnsenseConfigResponse{Configured: false})
+		return
+	}
+	if err != nil {
+		a.handleStoreError(w, err)
+		return
+	}
+	port := cfg.Port
+	if port <= 0 {
+		if cfg.Scheme == "http" {
+			port = 80
+		} else {
+			port = 443
+		}
+	}
+	scheme := cfg.Scheme
+	if scheme == "" {
+		scheme = "https"
+	}
+	var devName string
+	if cfg.DeviceID != "" {
+		if dev, devErr := a.store.Device(r.Context(), p.TenantID, cfg.DeviceID); devErr == nil && dev != nil {
+			devName = dev.Name
+		}
+	}
+	writeJSON(w, http.StatusOK, opnsenseConfigResponse{
+		Configured: true,
+		Host:       cfg.Host,
+		Port:       port,
+		Scheme:     scheme,
+		VerifyTLS:  cfg.VerifyTLS,
+		APIKey:     cfg.APIKey,
+		HasSecret:  cfg.APISecret != "",
+		DeviceID:   cfg.DeviceID,
+		DeviceName: devName,
+		UpdatedAt:  updatedAt,
+	})
+}
+
+func (a *API) deleteOpnsenseConfig(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.requirePrincipal(w, r)
+	if !ok {
+		return
+	}
+	creds, err := a.store.Credentials(r.Context(), p.TenantID)
+	if err != nil {
+		a.handleStoreError(w, err)
+		return
+	}
+	deleted := 0
+	for _, cred := range creds {
+		if cred.Kind == "opnsense_api" {
+			if _, err := a.store.DeleteCredential(r.Context(), p.TenantID, cred.ID); err != nil {
+				a.handleStoreError(w, err)
+				return
+			}
+			deleted++
+		}
+	}
+	if deleted > 0 {
+		_ = a.store.Audit(r.Context(), p.TenantID, p.UserID, p.Role, "opnsense.disconnected", "opnsense", "global",
+			map[string]any{"deleted": deleted}, clientIP(r))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+}
+
+func (a *API) fillSavedOpnsenseDefaults(ctx context.Context, tenantID string, req *opnsenseRequest) {
+	if req.APISecret != "" && req.Host != "" && req.APIKey != "" {
+		return
+	}
+	saved, err := a.loadOpnsenseConfig(ctx, tenantID)
+	if err != nil || saved == nil {
+		return
+	}
+	if strings.TrimSpace(req.Host) == "" {
+		req.Host = saved.Host
+		if req.Port <= 0 {
+			req.Port = saved.Port
+		}
+		if req.Scheme == "" {
+			req.Scheme = saved.Scheme
+		}
+		req.VerifyTLS = saved.VerifyTLS
+	}
+	if strings.TrimSpace(req.APIKey) == "" {
+		req.APIKey = saved.APIKey
+	}
+	if req.APISecret == "" {
+		req.APISecret = saved.APISecret
+	}
+}
+
 // opnsenseCheck probes the firewall read-only: reachability, TLS and whether
 // the API key/secret are accepted. Nothing is written to the device.
 func (a *API) opnsenseCheck(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +196,7 @@ func (a *API) opnsenseCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_error", "invalid JSON body")
 		return
 	}
+	a.fillSavedOpnsenseDefaults(r.Context(), p.TenantID, &req)
 	if err := req.normalize(); err != nil {
 		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
@@ -112,6 +226,7 @@ func (a *API) opnsenseCredential(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_error", "invalid JSON body")
 		return
 	}
+	a.fillSavedOpnsenseDefaults(r.Context(), p.TenantID, &req)
 	if err := req.normalize(); err != nil {
 		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
@@ -171,36 +286,44 @@ func (a *API) storeOpnsenseCredential(ctx context.Context, tenantID string, cfg 
 // loadOpnsenseConfig returns the sealed OPNsense configuration of a tenant,
 // decrypted in memory. Used by the worker internal endpoint only.
 func (a *API) loadOpnsenseConfig(ctx context.Context, tenantID string) (*opnsenseConfig, error) {
+	cfg, _, err := a.loadOpnsenseConfigWithMeta(ctx, tenantID)
+	return cfg, err
+}
+
+func (a *API) loadOpnsenseConfigWithMeta(ctx context.Context, tenantID string) (*opnsenseConfig, *time.Time, error) {
 	if a.sealer == nil {
-		return nil, store.ErrNotFound
+		return nil, nil, store.ErrNotFound
 	}
 	creds, err := a.store.Credentials(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var targetID string
+	var createdAt *time.Time
 	for _, cred := range creds {
 		if cred.Kind == "opnsense_api" {
 			targetID = cred.ID
+			ts := cred.CreatedAt
+			createdAt = &ts
 			break
 		}
 	}
 	if targetID == "" {
-		return nil, store.ErrNotFound
+		return nil, nil, store.ErrNotFound
 	}
 	ciphertext, nonce, err := a.store.CredentialSecret(ctx, tenantID, targetID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	plain, err := a.sealer.Open(ciphertext, nonce)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var cfg opnsenseConfig
 	if err := json.Unmarshal(plain, &cfg); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &cfg, nil
+	return &cfg, createdAt, nil
 }
 
 // internalOpnsenseConfig discloses the sealed OPNsense configuration to the

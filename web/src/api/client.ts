@@ -158,6 +158,12 @@ export const api = {
       body: JSON.stringify(body),
     }, false)
   },
+  mikrotikConfig() {
+    return request<import('./types').MikrotikSavedConfig>('/setup/mikrotik/config')
+  },
+  deleteMikrotikConfig() {
+    return request<{ deleted: number }>('/setup/mikrotik/config', { method: 'DELETE' })
+  },
   mikrotikCheck(body: MikrotikCheck) {
     return request<MikrotikCheckResult>('/setup/mikrotik/check', {
       method: 'POST',
@@ -178,6 +184,12 @@ export const api = {
   },
   // Configuración → Integraciones → OPNsense: sonda de solo lectura y
   // guardado de la configuración sellada (el secreto nunca se devuelve).
+  opnsenseConfig() {
+    return request<import('./types').OpnsenseSavedConfig>('/setup/opnsense/config')
+  },
+  deleteOpnsenseConfig() {
+    return request<{ deleted: number }>('/setup/opnsense/config', { method: 'DELETE' })
+  },
   opnsenseCheck(body: OpnsenseConfig) {
     return request<OpnsenseReport>('/setup/opnsense/check', {
       method: 'POST',

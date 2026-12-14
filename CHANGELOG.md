@@ -2,6 +2,19 @@
 
 All notable changes to **NetLoom Monitor** will be documented in this file.
 
+## [0.2.1] - 2026-12-14
+
+### Added
+- **Saved integration visibility & live status for MikroTik & OPNsense**:
+  - New `GET /api/v1/setup/mikrotik/config` and `GET /api/v1/setup/opnsense/config` endpoints return saved non-secret metadata (`host`, `port`, `scheme`, `verify_tls`, `username`/`api_key`, linked `device_id`/`device_name`, `source`, `updated_at`) without ever exposing secrets.
+  - New `DELETE /api/v1/setup/mikrotik/config` and `DELETE /api/v1/setup/opnsense/config` endpoints allow cleanly disconnecting an integration from Settings.
+  - Settings → Integraciones now pre-populates the saved IP/host/port/scheme/user, displays an active integration status banner (`Integrado · RouterOS X.Y` / `Sin respuesta`) with automatic live reachability probe, shows the saved IP right inside the tab pill, and lets you test or update without retyping the saved password.
+  - Added optional inventory device binding selector directly in the MikroTik integration card.
+
+### Fixed
+- **Stale MikroTik IP replacement**: `storeMikrotikCredential` now replaces any previous global `mikrotik_api` credential when changing host/IP instead of leaving duplicate rows.
+- **Per-device MikroTik status detection**: `SetupStatus.mikrotik_configured` now recognizes both global (`mikrotik_api`) and per-device (`mikrotik_device`) credentials.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

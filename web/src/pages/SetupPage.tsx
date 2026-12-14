@@ -84,6 +84,7 @@ export function SetupPage() {
   const [confirming, setConfirming] = useState(false)
   const [applied, setApplied] = useState<MikrotikApplyResult['applied'] | null>(null)
   const [credential, setCredential] = useState<{ id: string; name: string } | null>(null)
+  const [savedMikrotik, setSavedMikrotik] = useState<import('../api/types').MikrotikSavedConfig | null>(null)
   const [reconfigure, setReconfigure] = useState(false)
 
   const [dude, setDude] = useState<DudeForm>(DUDE_DEFAULTS)
@@ -127,6 +128,26 @@ export function SetupPage() {
   useEffect(() => {
     void boot()
   }, [boot])
+
+  useEffect(() => {
+    if (!user) return
+    api
+      .mikrotikConfig()
+      .then((cfg) => {
+        setSavedMikrotik(cfg)
+        if (cfg.configured && cfg.host) {
+          setMik((cur) => ({
+            ...cur,
+            host: cur.host || cfg.host || '',
+            port: cfg.port ? String(cfg.port) : cur.port,
+            scheme: cfg.scheme === 'http' ? 'http' : 'https',
+            verify_tls: Boolean(cfg.verify_tls),
+            username: cur.username || cfg.username || '',
+          }))
+        }
+      })
+      .catch(() => {})
+  }, [user, status?.mikrotik_configured])
 
   useEffect(() => {
     if (step !== 'ready') return
@@ -427,7 +448,14 @@ export function SetupPage() {
         <ul className="check-list">
           <li className="done">
             <Icon name="check" size={15} />{' '}
-            {t('MikroTik ya está configurado y la credencial quedó guardada')}
+            {savedMikrotik?.configured && savedMikrotik.host
+              ? t('MikroTik integrado en {scheme}://{host}:{port} (usuario: {user})', {
+                  scheme: savedMikrotik.scheme || 'https',
+                  host: savedMikrotik.host,
+                  port: savedMikrotik.port || 443,
+                  user: savedMikrotik.username || '—',
+                })
+              : t('MikroTik ya está configurado y la credencial quedó guardada')}
           </li>
         </ul>
         <p className="hint">
