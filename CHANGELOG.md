@@ -2,6 +2,15 @@
 
 All notable changes to **NetLoom Monitor** will be documented in this file.
 
+## [0.2.3] - 2026-12-15
+
+### Fixed
+- **Integration test double modelled RouterOS 6 REST (`tests/setup_test.go`)**: the fake expected `PATCH /rest/<collection>` with `.id` in the body, while the client has sent RouterOS 7's `PATCH /rest/<collection>/<id>` (`.id` only in the path) since v0.1.0. `memory-lines` therefore never reached the fake and `TestSetupWizardFlow` — the `integration` CI job — failed on every run. The fake now mirrors `internal/routeros`' test double: id-suffixed path matching, `.id` rejected in the body with 400, `400 missing id in path` when the id is absent, and `PUT /ip/firewall/filter` creations counted as `posts` so the "no PSD rule was created" assertion covers the client's real creation path. Test-only change; no production code affected.
+
+### Changed
+- **`VERSION` synced to `0.2.3`**: the root file still read `0.0.1` from the initial release while `web/package.json`, git tags and GitHub releases had moved on. Nothing reads it yet, but it was misleading.
+- **GitHub Actions bumped to `v7`**: `actions/checkout` v4→v7, `actions/setup-go` v5→v7, `actions/setup-node` v4→v7 and `actions/setup-python` v5→v7 all run on `node24` natively, removing the "Node.js 20 is deprecated" warning that was emitted on every job. Inputs used by the workflow are unchanged.
+
 ## [0.2.2] - 2026-12-14
 
 ### Fixed
