@@ -62,28 +62,45 @@ func (f *fakeRouterOS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.posts++
 		w.WriteHeader(http.StatusCreated)
 		write(map[string]any{".id": "*NEW"})
-	case r.Method == http.MethodPatch:
-		f.patches++
+	case r.Method == http.MethodPut && path == "/ip/firewall/filter":
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		switch path {
-		case "/system/logging/action":
+		body[".id"] = "*NEW"
+		f.filter = append(f.filter, body)
+		f.posts++
+		w.WriteHeader(http.StatusCreated)
+		write(body)
+	case r.Method == http.MethodPatch:
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		// RouterOS 7 REST expects PATCH /rest/<collection>/<id>: the id lives
+		// in the path and .id must not appear in the body.
+		if _, hasID := body[".id"]; hasID {
+			w.WriteHeader(http.StatusBadRequest)
+			write(map[string]any{"error": 400, "message": "Bad Request", "detail": "unknown parameter .id"})
+			return
+		}
+		switch {
+		case strings.HasPrefix(path, "/system/logging/action/"):
 			if v, ok := body["memory-lines"].(string); ok {
 				f.memoryLines = v
 			}
-		case "/ip/firewall/filter":
-			id, _ := body[".id"].(string)
+		case strings.HasPrefix(path, "/ip/firewall/filter/"):
+			id := strings.TrimPrefix(path, "/ip/firewall/filter/")
 			for i, rule := range f.filter {
 				if rid, _ := rule[".id"].(string); rid == id {
 					for k, v := range body {
-						if k != ".id" {
-							rule[k] = v
-						}
+						rule[k] = v
 					}
 					f.filter[i] = rule
 				}
 			}
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			write(map[string]any{"error": 400, "message": "Bad Request", "detail": "missing id in path"})
+			return
 		}
+		f.patches++
 		write(map[string]any{})
 	default:
 		w.WriteHeader(http.StatusNotFound)
