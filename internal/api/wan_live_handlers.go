@@ -15,12 +15,12 @@ import (
 )
 
 const (
-	wanCounter64Max    = 18446744073709551615.0
-	wanCounter32Max    = 4294967295.0
-	wanLiveCacheTTL    = 750 * time.Millisecond
-	wanSNMPTimeout     = 500 * time.Millisecond
-	wanFailCooldown    = 30 * time.Second
-	wanMaxConcurrency  = 24
+	wanCounter64Max   = 18446744073709551615.0
+	wanCounter32Max   = 4294967295.0
+	wanLiveCacheTTL   = 750 * time.Millisecond
+	wanSNMPTimeout    = 500 * time.Millisecond
+	wanFailCooldown   = 30 * time.Second
+	wanMaxConcurrency = 24
 )
 
 // WanLiveSample is one 1-second real-time reading for a router/switch link interface.

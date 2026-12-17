@@ -74,12 +74,12 @@ func Label(kind string) string {
 // it. RXBytes/TXBytes are cumulative counters when Snapshot.Cumulative is
 // set, otherwise they describe the window covered by the snapshot.
 type Peer struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	User          string    `json:"user,omitempty"`
-	IP            string    `json:"ip,omitempty"`
-	Endpoint      string    `json:"endpoint,omitempty"`
-	OS            string    `json:"os,omitempty"`
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	User           string     `json:"user,omitempty"`
+	IP             string     `json:"ip,omitempty"`
+	Endpoint       string     `json:"endpoint,omitempty"`
+	OS             string     `json:"os,omitempty"`
 	Online         bool       `json:"online"`
 	Disabled       bool       `json:"disabled"`
 	LastHandshake  time.Time  `json:"last_handshake,omitempty"`
