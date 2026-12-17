@@ -166,12 +166,12 @@ func TestVPNServicesEndpoint(t *testing.T) {
 		t.Fatalf("unexpected detail: %s", body)
 	}
 	var peers []struct {
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		User      string `json:"user"`
-		Online    bool   `json:"online"`
-		RXBytes   int64  `json:"rx_bytes"`
-		HasTraffic bool  `json:"has_traffic"`
+		ID         string `json:"id"`
+		Name       string `json:"name"`
+		User       string `json:"user"`
+		Online     bool   `json:"online"`
+		RXBytes    int64  `json:"rx_bytes"`
+		HasTraffic bool   `json:"has_traffic"`
 	}
 	if err := json.Unmarshal(detail.Peers, &peers); err != nil {
 		t.Fatal(err)

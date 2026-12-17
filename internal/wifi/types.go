@@ -62,7 +62,7 @@ type Client struct {
 	IP             string     `json:"ip,omitempty"`
 	SSID           string     `json:"ssid,omitempty"`
 	VLAN           int        `json:"vlan,omitempty"`
-	Band           string     `json:"band,omitempty"`        // "2.4 GHz", "5 GHz", "6 GHz"
+	Band           string     `json:"band,omitempty"` // "2.4 GHz", "5 GHz", "6 GHz"
 	Channel        int        `json:"channel,omitempty"`
 	RadioProto     string     `json:"radio_proto,omitempty"` // "WiFi 6", "WiFi 5", etc.
 	RSSI           int        `json:"rssi,omitempty"`        // negative dBm (e.g. -58)
@@ -173,7 +173,7 @@ func EstimateSignalPct(rssi int) int {
 	if dbm <= -95 {
 		return 5
 	}
-	return int(math.Round(float64(dbm+95) / 45.0 * 95.0)) + 5
+	return int(math.Round(float64(dbm+95)/45.0*95.0)) + 5
 }
 
 // ApplyRateDeltas computes real live RX/TX bps for clients & APs from byte counter

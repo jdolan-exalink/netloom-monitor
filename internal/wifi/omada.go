@@ -156,7 +156,7 @@ func omadaGetControllerID(ctx context.Context, client *http.Client, base string)
 		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var env struct {
-		ErrorCode int `json:"errorCode"`
+		ErrorCode int    `json:"errorCode"`
 		Msg       string `json:"msg"`
 		Result    struct {
 			OmadacID string `json:"omadacId"`
